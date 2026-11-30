@@ -5,6 +5,7 @@ import { isActive } from "./api";
 import { Badge, Button, Field, Hint, Input, Segmented, Select, Spinner } from "./components/ui";
 import { cn } from "./lib/cn";
 import { ASPECTS, RATES, rateLabel, STAGES, VOICES } from "./constants";
+import { useSeriesList } from "./hooks";
 
 /** 「去设置 →」链接 */
 export const SettingsLink: React.FC<{ onClick?: () => void }> = ({ onClick }) => (
@@ -94,7 +95,57 @@ export const VoicePicker: React.FC<{
   );
 };
 
-/** 新写分镜时的选项：音色、语速、画面比例、图片张数 */
+const NEW_SERIES = "\u0000new";
+
+/** 选这一集属于哪个系列：不属于系列、已有的系列，或者新建一个（输入名字） */
+export const SeriesPicker: React.FC<{
+  value: string;
+  disabled?: boolean;
+  hint?: React.ReactNode;
+  onChange: (value: string) => void;
+}> = ({ value, disabled, hint, onChange }) => {
+  const { list } = useSeriesList();
+  const [creating, setCreating] = useState(false);
+  // 还没读到系列列表时，先把当前的系列当作已有的显示
+  const names = list?.map((s) => s.name) ?? (value ? [value] : []);
+  const isNew = creating || (value !== "" && !names.includes(value));
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="grid items-start gap-2.5 sm:grid-cols-2">
+        <Field label="系列" nativeLabel={false}>
+          <Select
+            value={isNew ? NEW_SERIES : value}
+            disabled={disabled}
+            items={[
+              { value: "", label: "不属于系列" },
+              ...names.map((n) => ({ value: n, label: n })),
+              { value: NEW_SERIES, label: "新建系列…" },
+            ]}
+            onChange={(v) => {
+              setCreating(v === NEW_SERIES);
+              onChange(v === NEW_SERIES ? "" : v);
+            }}
+          />
+        </Field>
+        {isNew ? (
+          <Field label="新系列的名字">
+            <Input
+              value={value}
+              maxLength={20}
+              placeholder="例如：中国历史"
+              disabled={disabled}
+              autoFocus={creating && !value}
+              onChange={(e) => onChange(e.target.value)}
+            />
+          </Field>
+        ) : null}
+      </div>
+      {hint ? <Hint>{hint}</Hint> : null}
+    </div>
+  );
+};
+
+/** 新写分镜时的选项：音色、语速、画面比例、图片张数、系列 */
 export const StoryboardOptionsForm: React.FC<{
   value: StoryboardOptions;
   disabled?: boolean;
@@ -146,6 +197,12 @@ export const StoryboardOptionsForm: React.FC<{
       </div>
       <Hint>指定张数可以省钱，每张图对应一段较长的台词；开场和每一章至少 1 张，7 分钟的视频建议不少于 15 张</Hint>
     </div>
+    <SeriesPicker
+      value={value.series}
+      disabled={disabled}
+      onChange={(series) => onChange({ ...value, series })}
+      hint="做一个系列的视频时选：AI 写分镜会用系列的画风，人物沿用系列角色库里的造型，跨集长得一样"
+    />
   </div>
 );
 

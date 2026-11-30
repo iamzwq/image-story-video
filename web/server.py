@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import filecmp
 import io
 import ipaddress
 import itertools
@@ -47,6 +48,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_episode as be  # noqa: E402
 import gen_images as gi  # noqa: E402
+import series as sr  # noqa: E402
 from api_common import ApiError, LLMError, chat, chat_endpoint  # noqa: E402
 from envfile import read_env  # noqa: E402
 
@@ -436,7 +438,7 @@ def detail(ep: str) -> dict:
     scene_images: dict[str, dict] = {}
     cast_images: dict[str, str] = {}
     if sb:
-        manifest = gi.read_json(ep_dir / "images" / "_generated.json")
+        manifest = be.read_json(ep_dir / "images" / "_generated.json")
         for sc in image_scenes(sb):
             sid = str(sc["id"])
             rel = be.find_image(ep_dir, ep, sid)
@@ -447,9 +449,10 @@ def detail(ep: str) -> dict:
         for name in cast:
             sheet = be.find_cast_image(ep_dir / "images" / be.CAST_DIR, str(name))
             if sheet:
-                cast_images[name] = public_url(be.rel(sheet).removeprefix("public/"))
+                cast_images[name] = file_url(sheet)
     data["sceneImages"] = scene_images
     data["castImages"] = cast_images
+    data["series"] = episode_series(sb, ep_dir) if sb else None
     timeline, durations, version = None, {}, None
     tl_path = ep_dir / "timeline.json"
     with contextlib.suppress(OSError, ValueError):
@@ -526,6 +529,110 @@ def validate_storyboard(sb) -> None:
                 raise HttpError(400, f"{sc['id']} 的 {key} 必须是文字")
         if sc.get("motion") and sc["motion"] not in MOTION_NAMES:
             raise HttpError(400, f"{sc['id']} 的镜头运动不对")
+    series = sb.get("series") or ""
+    if series and sr.name_error(series):
+        raise HttpError(400, sr.name_error(series))
+
+
+# ---------------------------------------------------------------- 系列角色库
+
+SERIES_LOCK = threading.Lock()
+
+
+def series_name(value) -> str:
+    name = str(value or "").strip()
+    error = sr.name_error(name)
+    if error:
+        raise HttpError(400, error)
+    return name
+
+
+def file_url(path: Path) -> str:
+    """public/ 里一个文件的网址。"""
+    return public_url(path.relative_to(PUBLIC_DIR).as_posix())
+
+
+def episode_series(sb: dict, ep_dir: Path) -> dict | None:
+    """一集和它所属系列的对照：画风一不一样，角色表里每个角色在角色库里的情况。不属于系列时为 None。
+    status：same 库里有、外貌一样；changed 库里有、外貌改过；new 库里还没有。
+    reusable：出图时可以直接用库里的定妆图；sheetSaved：这一集的定妆图和库里的是同一张。"""
+    name = str(sb.get("series") or "").strip()
+    if not name:
+        return None
+    info = {"name": name, "exists": False, "error": "", "imageStyle": "", "styleMatch": False, "cast": {}}
+    try:
+        library = call_quietly(sr.load, name)
+    except HttpError as err:
+        return {**info, "error": err.message}
+    style = str(sb.get("imageStyle") or "")
+    cast = sb.get("cast") if isinstance(sb.get("cast"), dict) else {}
+    sheet_dir = ep_dir / "images" / be.CAST_DIR
+    for n, look in cast.items():
+        entry = library.cast.get(n) if library else None
+        lib_sheet = library.sheet(n) if entry else None
+        ep_sheet = be.find_cast_image(sheet_dir, n)
+        info["cast"][n] = {
+            "status": "new" if not entry else "same" if sr.same_text(entry["look"], look) else "changed",
+            "person": sr.person_of(sb, n, library),
+            "sheet": file_url(lib_sheet) if lib_sheet else None,
+            "reusable": bool(entry and sr.reusable_sheet(library, n, str(look), style)),
+            "sheetSaved": bool(ep_sheet and lib_sheet and filecmp.cmp(ep_sheet, lib_sheet, shallow=False)),
+        }
+    if library:
+        info.update(exists=True, imageStyle=library.style, styleMatch=sr.same_text(library.style, style))
+    return info
+
+
+def series_view(series: sr.Series, episodes: list[dict]) -> dict:
+    made = series.manifest()
+    cast = {}
+    for n, e in series.cast.items():
+        sheet = series.sheet(n)
+        cast[n] = {**e, "sheet": file_url(sheet) if sheet else None, "sheetState": sr.sheet_state(series, n, made)}
+    return {"name": series.name, "error": "", "imageStyle": series.style, "cast": cast, "episodes": episodes}
+
+
+def list_series() -> dict:
+    """所有系列和它们的角色库，以及每个系列有哪些集（按各集分镜里的 series）。"""
+    members: dict[str, list[dict]] = {}
+    for ep in episode_ids():
+        sb, _ = load_storyboard(ep)
+        name = str(sb.get("series") or "").strip() if sb else ""
+        if name:
+            members.setdefault(name, []).append({"id": ep, "title": str(sb.get("title") or f"第 {ep} 集")})
+    out = []
+    for name in sr.all_names():
+        try:
+            out.append(series_view(call_quietly(sr.load, name), members.get(name, [])))
+        except HttpError as err:
+            out.append({"name": name, "error": err.message, "imageStyle": "", "cast": {}, "episodes": members.get(name, [])})
+    return {"series": out}
+
+
+def clean_series_cast(cast, old: dict[str, dict]) -> dict[str, dict[str, str]]:
+    """网页上改过的角色库：只能改人物名、外貌设定和说明，或者删掉造型（加造型要从视频的角色表里加）。"""
+    if not isinstance(cast, dict):
+        raise HttpError(400, "角色库的格式不对")
+    out: dict[str, dict[str, str]] = {}
+    for name, entry in cast.items():
+        if name not in old:
+            raise HttpError(400, f"角色库里没有「{name}」：要加造型，请在视频的「整体设置」里点「加入系列库」")
+        if not isinstance(entry, dict) or not all(isinstance(entry.get(k, ""), str) for k in ("person", "look", "note")):
+            raise HttpError(400, f"「{name}」的格式不对")
+        look = entry.get("look", "").strip()
+        if not look:
+            raise HttpError(400, f"「{name}」的外貌设定不能是空的")
+        if len(look) > 500 or len(entry.get("note", "")) > 200 or len(entry.get("person", "")) > 20:
+            raise HttpError(400, f"「{name}」的内容太长了")
+        out[name] = {"person": entry.get("person", "").strip() or name, "look": look, "note": entry.get("note", "").strip()}
+    return out
+
+
+def load_series(name: str) -> sr.Series:
+    series = call_quietly(sr.load, series_name(name))
+    if series is None:
+        raise HttpError(404, f"找不到系列「{name}」")
+    return series
 
 
 # ---------------------------------------------------------------- 出图费用预估
@@ -569,10 +676,12 @@ def estimate_images(ep: str, opts: dict) -> dict:
     limit = 0 if no_refs else gi.ref_limit(provider.model)
     cast = sb.get("cast") or {}
     dest = ep_dir / "images"
-    sheets = gi.sheets_to_draw(scenes, cast, dest / be.CAST_DIR, sb["imageStyle"], limit)
+    library = call_quietly(sr.of_storyboard, sb)
+    sheets = gi.plan_sheets(scenes, sb, dest / be.CAST_DIR, limit, library)
     cost, counts = gi.plan_cost(provider.model, scenes, sheets, cast, limit, {sc["id"]: sc for sc in sb["scenes"]}, dest)
-    return {"count": len(scenes), "ids": [sc["id"] for sc in scenes], "sheets": sheets, "refs": sum(counts),
-            "cost": round(cost, 2), "priceKnown": gi.estimate(provider.model) is not None, "provider": provider.label,
+    return {"count": len(scenes), "ids": [sc["id"] for sc in scenes], "sheets": sheets.draw, "reused": sheets.reuse,
+            "sheetBases": len(sheets.bases), "refs": sum(counts), "cost": round(cost, 2),
+            "priceKnown": gi.estimate(provider.model) is not None, "provider": provider.label,
             "refsSupported": gi.ref_limit(provider.model) > 0}
 
 
@@ -784,7 +893,7 @@ def py(script: str, *args: str) -> tuple[str, list[str]]:
 
 
 def clean_options(opts: dict) -> dict:
-    """新写分镜时用的音色、语速、画面比例和图片张数：检查格式，没填的用默认值。"""
+    """新写分镜时用的音色、语速、画面比例、图片张数和系列：检查格式，没填的用默认值。"""
     voice = str(opts.get("voice") or "zh-CN-YunxiNeural")
     rate = str(opts.get("rate") or "+5%")
     aspect = str(opts.get("aspect") or "9:16")
@@ -795,14 +904,18 @@ def clean_options(opts: dict) -> dict:
     if aspect not in be.SIZES:
         raise HttpError(400, "画面比例不对")
     images = int_option(opts["images"], 1, 500, "图片张数") if opts.get("images") else None
-    return {"voice": voice, "rate": rate, "aspect": aspect, "images": images}
+    series = series_name(opts["series"]) if str(opts.get("series") or "").strip() else ""
+    return {"voice": voice, "rate": rate, "aspect": aspect, "images": images, "series": series}
 
 
-def storyboard_options(opts: dict) -> list[str]:
+def storyboard_options(opts: dict, series: bool = True) -> list[str]:
+    """新写分镜的命令行参数。series=False：按配音时长生成草稿时用，草稿不属于系列。"""
     o = clean_options(opts)
     args = ["--voice", o["voice"], f"--rate={o['rate']}", "--aspect", o["aspect"]]  # --rate=-10% 要连写，否则会被当成参数名
     if o["images"]:
         args += ["--images", str(o["images"])]
+    if o["series"] and series:
+        args += ["--series", o["series"]]
     return args
 
 
@@ -817,7 +930,7 @@ def save_options(ep: str, opts: dict) -> None:
 
 
 def saved_options(ep: str) -> dict | None:
-    data = gi.read_json(episode_dir(ep) / OPTIONS_FILE)
+    data = be.read_json(episode_dir(ep) / OPTIONS_FILE)
     if not isinstance(data, dict) or not data:
         return None
     try:
@@ -854,11 +967,14 @@ def start_job(ep: str, body: dict) -> dict:
     if kind == "storyboard":
         need_script()
         need_llm()
-        steps = [py("gen_storyboard.py", ep, *storyboard_options(opts), *(["--force"] if sb_exists else []))]
+        # 重写分镜时没选系列，就是不再属于原来的系列（脚本默认沿用原来的）
+        rewrite = (["--force"] + ([] if clean_options(opts)["series"] else ["--no-series"])) if sb_exists else []
+        steps = [py("gen_storyboard.py", ep, *storyboard_options(opts), *rewrite)]
         title = "AI 重写分镜" if sb_exists else "AI 写分镜"
     elif kind == "draft":
         need_script()
-        steps = [py("build_episode.py", ep, *storyboard_options(opts), *(["--redraft"] if sb_exists else []))]
+        steps = [py("build_episode.py", ep, *storyboard_options(opts, series=False),
+                    *(["--redraft"] if sb_exists else []))]
         title = "按配音时长生成分镜草稿"
     elif kind == "style":
         need_storyboard()
@@ -1009,15 +1125,24 @@ def api_save_script(req: Request, ep: str) -> dict:
 
 @route("PUT", r"/api/episodes/([A-Za-z0-9-]+)/storyboard")
 def api_save_storyboard(req: Request, ep: str) -> dict:
-    """保存网页上改过的分镜，然后在后台更新配音、字幕和时间线（台词没改时几秒就好）。"""
+    """保存网页上改过的分镜，然后在后台更新配音、字幕和时间线（台词没改时几秒就好）。
+    选了一个还没有的系列时顺便新建它，画风用这一集的。"""
     check_episode(ep)
     path = episode_dir(ep) / "storyboard.json"
     if not path.exists():
         raise HttpError(400, "还没有分镜")
     sb = req.body.get("storyboard")
+    if isinstance(sb, dict) and isinstance(sb.get("series"), str):
+        sb["series"] = sb["series"].strip()
+        if not sb["series"]:
+            del sb["series"]
     validate_storyboard(sb)
     if jobs.active(ep):
         raise HttpError(409, BUSY)
+    if sb.get("series"):
+        with SERIES_LOCK:
+            if call_quietly(sr.load, sb["series"]) is None:
+                sr.save(sr.Series(sb["series"], str(sb.get("imageStyle") or ""), {}))
     shutil.copyfile(path, path.with_name("storyboard.bak.json"))
     be.write_json(path, sb)
     return {"job": jobs.public(jobs.submit(ep, "voice", "更新配音和时间线", [py("build_episode.py", ep)]))}
@@ -1049,6 +1174,65 @@ def api_reveal(req: Request, ep: str) -> dict:
     check_episode(ep)
     reveal(OUT_DIR / f"{ep}.mp4")
     return {"ok": True}
+
+
+@route("GET", r"/api/series")
+def api_series(req: Request) -> dict:
+    return list_series()
+
+
+@route("POST", r"/api/series")
+def api_create_series(req: Request) -> dict:
+    """新建系列。画风可以取自某一集（fromEpisode），也可以直接填（imageStyle），都不给就等第一集写分镜时定。"""
+    name = series_name(req.body.get("name"))
+    source = str(req.body.get("fromEpisode") or "")
+    style = req.body.get("imageStyle") or ""
+    if not isinstance(style, str):
+        raise HttpError(400, "画风必须是文字")
+    if source:
+        check_episode(source)
+        sb, error = load_storyboard(source)
+        if not sb:
+            raise HttpError(400, error or f"第 {source} 集还没有分镜")
+        style = str(sb.get("imageStyle") or "")
+    with SERIES_LOCK:
+        if call_quietly(sr.load, name) is not None:
+            raise HttpError(409, f"已经有系列「{name}」了")
+        sr.save(sr.Series(name, style.strip(), {}))
+    return list_series()
+
+
+@route("PUT", r"/api/series/([^/]+)")
+def api_save_series(req: Request, name: str) -> dict:
+    """改系列的画风，或者改、删角色库里的造型（删掉的造型连定妆图一起删）。只改传过来的部分。"""
+    with SERIES_LOCK:
+        series = load_series(name)
+        if "imageStyle" in req.body:
+            if not isinstance(req.body["imageStyle"], str):
+                raise HttpError(400, "画风必须是文字")
+            series.style = req.body["imageStyle"].strip()
+        if "cast" in req.body:
+            cast = clean_series_cast(req.body["cast"], series.cast)
+            sr.remove_looks(series, [n for n in series.cast if n not in cast])
+            series.cast = cast
+        sr.save(series)
+    return list_series()
+
+
+@route("POST", r"/api/series/([^/]+)/cast")
+def api_add_to_series(req: Request, name: str) -> dict:
+    """把一集角色表里的角色（外貌设定和定妆图）加入角色库；names 不给就是全部。"""
+    name = series_name(name)
+    ep = str(req.body.get("episode") or "")
+    check_episode(ep)
+    names = req.body.get("names")
+    if names is not None and not (isinstance(names, list) and all(isinstance(n, str) for n in names)):
+        raise HttpError(400, "角色名的格式不对")
+    if jobs.active(ep):
+        raise HttpError(409, BUSY)
+    with SERIES_LOCK:
+        _, added = call_quietly(sr.add_from_episode, name, ep, names or None)
+    return {"added": added}
 
 
 def reveal(path: Path) -> None:

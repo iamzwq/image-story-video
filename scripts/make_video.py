@@ -9,6 +9,7 @@
     npm run make -- 002 --max-cost 30      出图费用上限（默认 20 元）
     npm run make -- 002 --images 20        新写分镜时整集只用 20 张图
     npm run make -- 002 --no-refs          出图不带参考图，角色外貌只用文字描述
+    npm run make -- 004 --series 中国历史   新写分镜时这一集属于系列「中国历史」，沿用系列的画风和角色库
 
 已经完成的步骤会跳过（已有分镜、已有图片），中途中断后重新运行即可接着做。
 """
@@ -27,6 +28,7 @@ import build_episode as be  # noqa: E402
 import gen_images as gi  # noqa: E402
 import gen_storyboard as gs  # noqa: E402
 import make_cover as mc  # noqa: E402
+import series as sr  # noqa: E402
 from api_common import llm_settings, missing_llm_vars  # noqa: E402
 from envfile import load_env  # noqa: E402
 
@@ -102,9 +104,14 @@ def main() -> None:
     parser.add_argument("--rate", default="+5%", help="新写分镜时使用的语速，如 +5%% 或 -10%%")
     parser.add_argument("--aspect", default="9:16", choices=sorted(be.SIZES), help="新写分镜时使用的画面比例")
     parser.add_argument("--images", type=int, help="新写分镜时，整集只用这么多张图（不加就每 5–10 秒一张）")
+    parser.add_argument("--series", metavar="系列名", help="新写分镜时，这一集属于哪个系列（沿用系列的画风和角色库，还没有时新建）")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9-]+", args.episode):
         be.die("集数编号只能包含字母、数字和 -（例如 002）")
+    if args.series is not None:
+        args.series = args.series.strip()
+        if sr.name_error(args.series):
+            be.die(sr.name_error(args.series))
 
     load_env(be.ROOT)
     started = time.time()
@@ -136,11 +143,13 @@ def main() -> None:
     stage(1, "写分镜")
     stale_images = 0
     if need_storyboard:
-        stale_images = gs.create_storyboard(episode, md_path, args.voice, args.rate, args.aspect, args.images)
+        stale_images = gs.create_storyboard(episode, md_path, args.voice, args.rate, args.aspect, args.images,
+                                            args.series)
         check_style(episode, missing_images(episode))
     else:
         redo = f"npm run storyboard -- {episode} --force" + (f" --images {args.images}" if args.images is not None else "")
-        print(f"已有分镜 {be.rel(sb_path)}，跳过{'（--images 只在新写分镜时生效）' if args.images is not None else ''}。"
+        only_new = [flag for flag, value in (("--images", args.images), ("--series", args.series)) if value is not None]
+        print(f"已有分镜 {be.rel(sb_path)}，跳过{'（' + '、'.join(only_new) + ' 只在新写分镜时生效）' if only_new else ''}。"
               f"想让大模型重写，先运行 {redo}")
 
     stage(2, "配音、字幕、时间线")

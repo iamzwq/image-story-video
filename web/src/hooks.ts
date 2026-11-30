@@ -1,6 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Series, SeriesList } from "./api";
+import { request } from "./api";
 
-export type Route = { page: "home" } | { page: "settings" } | { page: "new" } | { page: "episode"; id: string };
+export type Route =
+  | { page: "home" }
+  | { page: "settings" }
+  | { page: "new" }
+  | { page: "series"; name?: string }
+  | { page: "episode"; id: string };
 
 const parseRoute = (): Route => {
   const hash = window.location.hash.replace(/^#\/?/, "");
@@ -9,6 +16,16 @@ const parseRoute = (): Route => {
   }
   if (hash === "new") {
     return { page: "new" };
+  }
+  const series = /^series(?:\/(.+))?$/.exec(hash);
+  if (series) {
+    let name: string | undefined;
+    try {
+      name = series[1] ? decodeURIComponent(series[1]) : undefined;
+    } catch {
+      name = undefined;
+    }
+    return { page: "series", name };
   }
   const m = /^ep\/([A-Za-z0-9-]+)$/.exec(hash);
   return m ? { page: "episode", id: m[1] } : { page: "home" };
@@ -78,6 +95,18 @@ export const useInterval = (callback: () => void, delay: number | null) => {
     const id = window.setInterval(() => saved.current(), delay);
     return () => window.clearInterval(id);
   }, [delay]);
+};
+
+/** 所有系列和它们的角色库；还没读到时是 null，读不到时当作没有系列 */
+export const useSeriesList = () => {
+  const [list, setList] = useState<Series[] | null>(null);
+  const reload = useCallback(() => {
+    request<SeriesList>("/api/series")
+      .then((data) => setList(data.series))
+      .catch(() => setList((old) => old ?? []));
+  }, []);
+  useEffect(reload, [reload]);
+  return { list, setList, reload };
 };
 
 // 跳转到另一页之后要显示的提示（例如新建视频后，写分镜没能开始的原因）

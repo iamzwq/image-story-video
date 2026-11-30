@@ -14,6 +14,6 @@ export default defineConfig({
   publicDir: false,
   build: { outDir: "dist", emptyOutDir: true, chunkSizeWarningLimit: 4000 },
   server: {
-    proxy: Object.fromEntries(["/api", "/episodes", "/fonts", "/out"].map((path) => [path, backend])),
+    proxy: Object.fromEntries(["/api", "/episodes", "/series", "/fonts", "/out"].map((path) => [path, backend])),
   },
 });

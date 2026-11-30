@@ -1,4 +1,4 @@
-import { Check, Menu, Play, Plus, Settings, X } from "lucide-react";
+import { BookUser, Check, Menu, Play, Plus, Settings, X } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
 import type { EpisodeList, Ready } from "./api";
 import { formatDuration, request } from "./api";
@@ -7,6 +7,7 @@ import { EpisodePage } from "./EpisodePage";
 import { navigate, useInterval, useRoute } from "./hooks";
 import { cn } from "./lib/cn";
 import { NewEpisodePage } from "./NewEpisodePage";
+import { SeriesPage } from "./SeriesPage";
 import { SettingsPage } from "./SettingsPage";
 import { SettingsLink, StageBadge } from "./ui";
 
@@ -96,7 +97,15 @@ export const App: React.FC = () => {
               </a>
             ))}
           </nav>
-          <div className="border-t-2 border-ink pt-3">
+          <div className="flex flex-col gap-2.5 border-t-2 border-ink pt-3">
+            <a href="#/series" className={navItem(route.page === "series")}>
+              <span className="flex w-10 flex-none justify-center">
+                <span className="grid size-7 place-items-center rounded-base border-2 border-ink bg-white shadow-brutal-sm">
+                  <BookUser className="size-4" strokeWidth={2.5} />
+                </span>
+              </span>
+              <span className="font-semibold">系列角色库</span>
+            </a>
             <a href="#/settings" className={cn(navItem(route.page === "settings"), "group")}>
               <span className="flex w-10 flex-none justify-center">
                 <span className="grid size-7 place-items-center rounded-base border-2 border-ink bg-white shadow-brutal-sm">
@@ -125,6 +134,8 @@ export const App: React.FC = () => {
           <SettingsPage onSaved={refresh} />
         ) : route.page === "new" ? (
           <NewEpisodePage ready={ready} onCreated={refresh} />
+        ) : route.page === "series" ? (
+          <SeriesPage name={route.name} episodes={list?.episodes ?? []} />
         ) : route.page === "episode" ? (
           <EpisodePage key={route.id} id={route.id} ready={ready} onChanged={refresh} />
         ) : (

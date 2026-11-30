@@ -39,7 +39,13 @@ export const STAGES: Record<Stage, { label: string; tone: Tone }> = {
   done: { label: "已完成", tone: "ok" },
 };
 
-export const DEFAULT_OPTIONS: StoryboardOptions = { voice: "zh-CN-YunxiNeural", rate: "+5%", aspect: "9:16", images: null };
+export const DEFAULT_OPTIONS: StoryboardOptions = {
+  voice: "zh-CN-YunxiNeural",
+  rate: "+5%",
+  aspect: "9:16",
+  images: null,
+  series: "",
+};
 
 export const PROVIDERS = {
   ark: {

@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  BookUser,
   Check,
   ChevronDown,
   ChevronUp,
@@ -14,33 +15,57 @@ import {
   Trash,
   TriangleExclamationPoint,
   User,
+  UserPlus,
   Video,
 } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
-import type { EpisodeDetail, Motion, Scene, SceneImage, Storyboard } from "./api";
-import { Button, Card, Chip, Disclosure, Field, Hint, Input, Segmented, Select, Textarea } from "./components/ui";
+import type { EpisodeDetail, EpisodeSeries, Motion, Scene, SceneImage, Storyboard } from "./api";
+import { sameText } from "./api";
+import { Alert, Button, Card, Chip, Disclosure, Field, Hint, Input, Segmented, Select, Textarea } from "./components/ui";
 import { MOTIONS } from "./constants";
 import { cn } from "./lib/cn";
-import { VoicePicker } from "./ui";
+import { SeriesPicker, VoicePicker } from "./ui";
 
 type Update = (fn: (sb: Storyboard) => Storyboard) => void;
 
 const NO_ENTRIES: Record<string, string> = {};
 
+/** 系列相关的操作：把角色加入系列库（replace：会替换库里已有的），把这一集的画风定为系列画风 */
+export type SeriesActions = {
+  addToSeries: (names: string[], replace: boolean) => void;
+  setSeriesStyle: () => void;
+};
+
+const withSeries = (sb: Storyboard, series: string): Storyboard => {
+  const next = { ...sb };
+  if (series) {
+    next.series = series;
+  } else {
+    delete next.series;
+  }
+  return next;
+};
+
 export const StoryboardSettings: React.FC<{
   sb: Storyboard;
   castImages: Record<string, string>;
+  /** 保存过的分镜所属系列的情况 */
+  series: EpisodeSeries | null;
   locked: boolean;
+  dirty: boolean;
   defaultOpen: boolean;
   onUpdate: Update;
   onRestyle: () => void;
   onZoom: (url: string, alt?: string) => void;
-}> = ({ sb, castImages, locked, defaultOpen, onUpdate, onRestyle, onZoom }) => {
+  seriesActions: SeriesActions;
+}> = ({ sb, castImages, series, locked, dirty, defaultOpen, onUpdate, onRestyle, onZoom, seriesActions }) => {
   const [open, setOpen] = useState(defaultOpen);
   const cast = sb.cast ?? NO_ENTRIES;
+  // 改了系列还没保存时，下面的对照还是按原来的系列算的，先不显示
+  const current = series && series.name === (sb.series ?? "") ? series : null;
   return (
     <Card>
-      <Disclosure title="整体设置" meta="画风、人物、读音、配音" open={open} onOpenChange={setOpen}>
+      <Disclosure title="整体设置" meta="系列、画风、人物、读音、配音" open={open} onOpenChange={setOpen}>
         <div className="flex flex-col gap-4">
           <div className="grid gap-4 md:grid-cols-2">
             <Field label="标题">
@@ -57,6 +82,31 @@ export const StoryboardSettings: React.FC<{
                 onChange={(e) => onUpdate((s) => ({ ...s, subtitle: e.target.value }))}
               />
             </Field>
+          </div>
+          <div className="flex flex-col gap-2.5">
+            <SeriesPicker
+              // 保存后（可能新建了系列）重新读取系列列表
+              key={series ? `${series.name}:${series.exists}` : ""}
+              value={sb.series ?? ""}
+              disabled={locked}
+              onChange={(v) => onUpdate((s) => withSeries(s, v))}
+              hint={
+                <>
+                  同一个系列的视频共用画风和角色库，人物跨集长得一样。选了还没有的系列，保存时新建，画风用这一集的。
+                  <a href={`#/series${sb.series ? `/${encodeURIComponent(sb.series)}` : ""}`}>管理系列角色库</a>
+                </>
+              }
+            />
+            {current ? (
+              <SeriesStyleStatus
+                series={current}
+                style={sb.imageStyle ?? ""}
+                locked={locked}
+                dirty={dirty}
+                onUseSeriesStyle={() => onUpdate((s) => ({ ...s, imageStyle: current.imageStyle }))}
+                onSetSeriesStyle={seriesActions.setSeriesStyle}
+              />
+            ) : null}
           </div>
           <Field
             label="画风"
@@ -88,9 +138,12 @@ export const StoryboardSettings: React.FC<{
           <CastEditor
             cast={cast}
             images={castImages}
+            series={current?.exists ? current : null}
             locked={locked}
+            dirty={dirty}
             onZoom={onZoom}
             onChange={(next) => onUpdate((s) => ({ ...s, cast: next }))}
+            onAddToSeries={seriesActions.addToSeries}
           />
           <PronunciationEditor
             value={sb.pronunciation ?? NO_ENTRIES}
@@ -106,16 +159,81 @@ export const StoryboardSettings: React.FC<{
   );
 };
 
+/** 这一集的画风和系列的一不一样；不一样时可以改用系列的画风，或者把这一集的画风定为系列画风 */
+const SeriesStyleStatus: React.FC<{
+  series: EpisodeSeries;
+  style: string;
+  locked: boolean;
+  dirty: boolean;
+  onUseSeriesStyle: () => void;
+  onSetSeriesStyle: () => void;
+}> = ({ series, style, locked, dirty, onUseSeriesStyle, onSetSeriesStyle }) => {
+  if (series.error) {
+    return <Alert tone="error">系列「{series.name}」的文件有问题：{series.error}</Alert>;
+  }
+  if (!series.exists) {
+    return <Hint>还没有系列「{series.name}」，保存后新建。</Hint>;
+  }
+  const setButton = (
+    <Button
+      size="sm"
+      disabled={locked || dirty || !style.trim()}
+      title={dirty ? "先保存修改" : undefined}
+      onClick={onSetSeriesStyle}
+    >
+      <Check strokeWidth={3} />
+      把这一集的画风定为系列画风
+    </Button>
+  );
+  if (!series.imageStyle.trim()) {
+    return (
+      <Alert tone="warn">
+        <p>系列「{series.name}」还没有画风。</p>
+        <div className="mt-2">{setButton}</div>
+      </Alert>
+    );
+  }
+  if (sameText(series.imageStyle, style)) {
+    return <Hint>画风和系列「{series.name}」一致：角色库里外貌设定一样的角色，出图时直接用库里的定妆图。</Hint>;
+  }
+  return (
+    <Alert tone="warn">
+      <p>
+        这一集的画风和系列「{series.name}」的不一样：角色库里的定妆图不能直接用，出图时会参考它们按这一集的画风重画。
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2.5">
+        <Button size="sm" disabled={locked} onClick={onUseSeriesStyle}>
+          <RefreshCw />
+          改用系列的画风
+        </Button>
+        {setButton}
+      </div>
+    </Alert>
+  );
+};
+
 const sectionLabel = "text-label font-extrabold";
 
 const CastEditor: React.FC<{
   cast: Record<string, string>;
   images: Record<string, string>;
+  /** 所属系列（已经建好的）；不属于系列时是 null */
+  series: EpisodeSeries | null;
   locked: boolean;
+  dirty: boolean;
   onChange: (cast: Record<string, string>) => void;
   onZoom: (url: string, alt?: string) => void;
-}> = ({ cast, images, locked, onChange, onZoom }) => {
+  onAddToSeries: (names: string[], replace: boolean) => void;
+}> = ({ cast, images, series, locked, dirty, onChange, onZoom, onAddToSeries }) => {
   const names = Object.keys(cast);
+  // 加入系列库用的是保存过的分镜，所以有没保存的修改时先不让加
+  const blocked = locked || dirty;
+  const blockedTitle = dirty ? "先保存修改" : undefined;
+  const needsSaving = (name: string) => {
+    const info = series?.cast[name];
+    return Boolean(info && (info.status !== "same" || (images[name] && !info.sheetSaved)));
+  };
+  const pending = names.filter(needsSaving);
   return (
     <div className="flex flex-col gap-1.5">
       <span className={sectionLabel}>角色表</span>
@@ -124,34 +242,93 @@ const CastEditor: React.FC<{
           <Hint>
             出图时先给每个角色画一张定妆图，之后有这个角色的画面都参考它，让人物前后长得一样。外貌只写各个画面都不变的特征；改了外貌，下次出图会自动重画定妆图。
           </Hint>
+          {series ? (
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Hint className="min-w-60 flex-1">
+                这一集属于系列「{series.name}」：外貌设定和角色库里一样的角色，出图时直接用库里的定妆图；人物画得满意后加入系列库，之后几集写分镜时会沿用。
+              </Hint>
+              {pending.length > 1 ? (
+                <Button
+                  size="sm"
+                  disabled={blocked}
+                  title={blockedTitle}
+                  onClick={() => onAddToSeries(pending, pending.some((n) => series.cast[n].status !== "new"))}
+                >
+                  <UserPlus />
+                  全部加入系列库（{pending.length} 个）
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] gap-3">
-            {names.map((name) => (
-              <div key={name} className="flex gap-3 rounded-base border-2 border-ink bg-paper p-2.5">
-                {images[name] ? (
-                  <button
-                    type="button"
-                    className="aspect-3/4 w-18 flex-none cursor-zoom-in overflow-hidden rounded-sm border-2 border-ink bg-white"
-                    onClick={() => onZoom(images[name], name)}
-                  >
-                    <img src={images[name]} alt={name} loading="lazy" className="size-full object-cover" />
-                  </button>
-                ) : (
-                  <div className="grid aspect-3/4 w-18 flex-none place-items-center rounded-sm border-2 border-dashed border-ink bg-white p-1 text-center text-caption text-muted">
-                    还没有定妆图
+            {names.map((name) => {
+              const info = series?.cast[name];
+              // 这一集还没有定妆图、出图时会直接用库里的：先显示库里的
+              const fromLibrary = !images[name] && info?.reusable ? info.sheet : null;
+              const sheet = images[name] ?? fromLibrary;
+              return (
+                <div key={name} className="flex gap-3 rounded-base border-2 border-ink bg-paper p-2.5">
+                  {sheet ? (
+                    <button
+                      type="button"
+                      className="relative aspect-3/4 w-18 flex-none cursor-zoom-in overflow-hidden rounded-sm border-2 border-ink bg-white"
+                      title={fromLibrary ? "系列角色库里的定妆图，出图时直接用" : undefined}
+                      onClick={() => onZoom(sheet, name)}
+                    >
+                      <img src={sheet} alt={name} loading="lazy" className="size-full object-cover" />
+                      {fromLibrary ? (
+                        <span className="absolute inset-x-0 bottom-0 bg-ink text-center text-caption leading-4 font-bold text-main">
+                          系列库
+                        </span>
+                      ) : null}
+                    </button>
+                  ) : (
+                    <div className="grid aspect-3/4 w-18 flex-none place-items-center rounded-sm border-2 border-dashed border-ink bg-white p-1 text-center text-caption text-muted">
+                      还没有定妆图
+                    </div>
+                  )}
+                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <strong className="mr-auto font-black">{name}</strong>
+                      {info && info.person !== name ? (
+                        <Chip tone="plain">
+                          <User />
+                          {info.person}的造型
+                        </Chip>
+                      ) : null}
+                      {info ? (
+                        needsSaving(name) ? (
+                          <Button
+                            size="sm"
+                            disabled={blocked}
+                            title={blockedTitle}
+                            onClick={() => onAddToSeries([name], info.status !== "new")}
+                          >
+                            {info.status === "new" ? <UserPlus /> : <RefreshCw />}
+                            {info.status === "new" ? "加入系列库" : "更新到系列库"}
+                          </Button>
+                        ) : (
+                          <Chip>
+                            <BookUser />
+                            已在系列库
+                          </Chip>
+                        )
+                      ) : null}
+                    </div>
+                    {info?.status === "changed" ? (
+                      <Hint className="text-warn-ink">外貌设定和系列库里的不一样，出图时会参考库里的定妆图重画。</Hint>
+                    ) : null}
+                    <Textarea
+                      aria-label={`${name}的外貌`}
+                      rows={3}
+                      value={cast[name]}
+                      disabled={locked}
+                      onChange={(e) => onChange({ ...cast, [name]: e.target.value })}
+                    />
                   </div>
-                )}
-                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  <strong className="font-black">{name}</strong>
-                  <Textarea
-                    aria-label={`${name}的外貌`}
-                    rows={3}
-                    value={cast[name]}
-                    disabled={locked}
-                    onChange={(e) => onChange({ ...cast, [name]: e.target.value })}
-                  />
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </>
       ) : (

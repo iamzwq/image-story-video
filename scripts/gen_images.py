@@ -14,6 +14,8 @@
 
 分镜里有角色表（cast）时，先给用到的角色各画一张定妆图（images/cast/角色名.jpg）；之后每个分镜都把画面里
 角色的定妆图，以及 follow 指向的上一格画面，作为参考图一起传给生图接口，让人物和场景前后连贯。
+这一集属于系列（series）时，外貌设定和画风都和系列角色库里一样的角色，直接复制库里的定妆图，不用再画；
+库里有这个人物、但这一集换了造型的，画定妆图时参考库里他的定妆图，保持长相一致。
 
 API Key 等配置写在项目根目录的 .env 里（参考 .env.example）。
 """
@@ -38,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_episode as be  # noqa: E402
+import series as sr  # noqa: E402
 from api_common import ApiError, LLMError, chat, classify_error, download, llm_settings, post_json  # noqa: E402
 from envfile import env, load_env  # noqa: E402
 
@@ -256,6 +259,12 @@ def compose(sc: dict, text: str, cast: dict[str, str], names: list[str], follow:
     return ref_intro(names, follow) + be.scene_prompt(text, looks, style, aspect)
 
 
+def sheet_intro(person: str) -> str:
+    """画同一人物的另一个造型时，说明参考图是什么，放在定妆图提示词最前面。"""
+    return (f"图1是{person}另一个造型的定妆图，画的是同一个人：脸型、五官和体型要和图1一致；"
+            "年龄、发型胡须、服饰和配饰按下面的描述来画，画风按末尾的要求，不要照搬图1的服饰和画风。画面：")
+
+
 @functools.lru_cache(maxsize=64)
 def _encode_ref(path: str, mtime_ns: int) -> str:
     result = subprocess.run(
@@ -407,6 +416,7 @@ class Job:
     scene: dict  # 分镜；定妆图任务是 {"id": 角色名}
     dest: Path  # 图片存到哪个文件夹
     sheet: str = ""  # 定妆图任务：角色名
+    base: tuple[str, str] | None = None  # 定妆图任务：参考同一人物的哪张定妆图，含义同 SheetPlan.bases
     after: str = ""  # 上一格也在这次生成时，要等它画完：上一格的分镜编号
     refs: list[str] = field(default_factory=list)  # 实际带的参考图：角色名、上一格的分镜编号
 
@@ -436,31 +446,55 @@ def planned_refs(sc: dict, cast: dict[str, str], limit: int, by_id: dict, dest: 
     return plan_refs(sc, cast, limit, lambda _: True, ok)
 
 
-def plan_cost(model: str, todo: list[dict], sheets: list[str], cast: dict[str, str], limit: int, by_id: dict,
+@dataclass
+class SheetPlan:
+    draw: list[str] = field(default_factory=list)  # 要画定妆图的角色
+    reuse: list[str] = field(default_factory=list)  # 直接复制系列角色库里定妆图的角色
+    # 画定妆图时参考同一人物的哪张定妆图：角色名 → ("series", 角色库里的造型名) 或 ("episode", 这一集的角色名)
+    bases: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+
+def plan_cost(model: str, todo: list[dict], sheets: SheetPlan, cast: dict[str, str], limit: int, by_id: dict,
               dest: Path) -> tuple[float, list[int]]:
     """预估这一批图的费用（元，单价未知的按 0 算），以及每张分镜带几张参考图。"""
     in_run = {sc["id"] for sc in todo}
     counts = [len(names) + bool(follow) for names, follow in
               (planned_refs(sc, cast, limit, by_id, dest, in_run) for sc in todo)]
-    total = (estimate(model) or 0) * (len(todo) + len(sheets)) + sum(ref_cost(model, k) for k in counts)
+    total = ((estimate(model) or 0) * (len(todo) + len(sheets.draw)) + sum(ref_cost(model, k) for k in counts)
+             + ref_cost(model, 1) * len(sheets.bases))
     return total, counts
 
 
-def read_json(path: Path) -> dict:
-    try:
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    except ValueError:
-        return {}
-
-
-def sheets_to_draw(scenes: list[dict], cast: dict[str, str], sheet_dir: Path, style: str, limit: int) -> list[str]:
-    """这些分镜要用、但还没有定妆图，或者外貌设定、画风改过的角色。自己放进去的图（没有生成记录）不会重画。"""
+def plan_sheets(scenes: list[dict], sb: dict, sheet_dir: Path, limit: int, library: sr.Series | None) -> SheetPlan:
+    """这些分镜要用的定妆图里，哪些要画、哪些直接用系列角色库里的，画的时候参考哪张同一人物的定妆图。
+    已经有定妆图、外貌设定和画风都没改过的角色不用管；自己放进去的图（没有生成记录）不会重画。"""
+    plan = SheetPlan()
     if not limit:
-        return []
-    made = read_json(sheet_dir / "_generated.json")
-    used = dict.fromkeys(n for sc in scenes for n in plan_refs(sc, cast, limit, lambda _: True, None)[0])
-    return [n for n in used if be.find_cast_image(sheet_dir, n) is None
-            or (n in made and (made[n].get("look") != cast[n] or made[n].get("style") != style))]
+        return plan
+    cast = sb.get("cast") or {}
+    style = sb.get("imageStyle") or ""
+    made = be.read_json(sheet_dir / "_generated.json")
+    for n in dict.fromkeys(n for sc in scenes for n in plan_refs(sc, cast, limit, lambda _: True, None)[0]):
+        record = made.get(n) if isinstance(made.get(n), dict) else None
+        if be.find_cast_image(sheet_dir, n) and not (record and (record.get("look") != cast[n]
+                                                                 or record.get("style") != style)):
+            continue
+        (plan.reuse if library and sr.reusable_sheet(library, n, cast[n], style) else plan.draw).append(n)
+    order = list(cast)
+    for n in plan.draw:
+        person = sr.person_of(sb, n, library)
+        look = sr.base_look(library, person, style) if library else None
+        if look:
+            plan.bases[n] = ("series", look)
+            continue
+        # 这一集里同一人物的其他造型：优先用已经画好的；都要这次画时，后面的造型参考最前面的（要等它画好）
+        same = [m for m in order if m != n and sr.person_of(sb, m, library) == person]
+        ready = next((m for m in same if m not in plan.draw and m not in plan.reuse
+                      and be.find_cast_image(sheet_dir, m)), None)
+        first = next((m for m in same if m in plan.draw and order.index(m) < order.index(n)), None)
+        if ready or first:
+            plan.bases[n] = ("episode", ready or first)
+    return plan
 
 
 def order_jobs(jobs: list[Job], sb: dict, no_refs: bool = False) -> list[Job]:
@@ -477,8 +511,9 @@ def order_jobs(jobs: list[Job], sb: dict, no_refs: bool = False) -> list[Job]:
     return sorted(jobs, key=lambda j: (depth[(str(j.dest), j.scene["id"])], index[j.scene["id"]]))
 
 
-def run_jobs(sheet_jobs: list[Job], scene_jobs: list[Job], sb: dict, args: argparse.Namespace) -> Outcome:
-    """先画定妆图，再画分镜。"""
+def run_jobs(sheet_jobs: list[Job], scene_jobs: list[Job], sb: dict, args: argparse.Namespace,
+             library: sr.Series | None = None) -> Outcome:
+    """先画定妆图，再画分镜。同一人物的另一个造型也在这次画时，参考它的定妆图要等第一轮画好再画。"""
     style = sb.get("imageStyle") or ""
     negative = sb.get("negativePrompt", be.DEFAULT_NEGATIVE)
     aspect = sb.get("aspect", "9:16")
@@ -505,7 +540,15 @@ def run_jobs(sheet_jobs: list[Job], scene_jobs: list[Job], sb: dict, args: argpa
 
     def draw_sheet(job: Job) -> Path:
         prompt = be.cast_sheet_prompt(job.sheet, cast[job.sheet], style)
-        return save_image(call(job.provider, prompt, SHEET_SIZE, []), job.dest, be.cast_filename(job.sheet), args.keep_png)
+        uris: list[str] = []
+        if job.base:
+            origin, look = job.base
+            base = library.sheet(look) if origin == "series" and library else be.find_cast_image(job.dest, look)
+            if base:  # 参考的那张没画成时，只按文字画
+                uris = [ref_uri(base)]
+                job.refs = [f"角色库的{look}" if origin == "series" else look]
+                prompt = sheet_intro(sr.person_of(sb, job.sheet, library)) + prompt
+        return save_image(call(job.provider, prompt, SHEET_SIZE, uris), job.dest, be.cast_filename(job.sheet), args.keep_png)
 
     def draw_scene(job: Job, tag: str) -> Path:
         sc = job.scene
@@ -585,14 +628,18 @@ def run_jobs(sheet_jobs: list[Job], scene_jobs: list[Job], sb: dict, args: argpa
             if not job.sheet and key in finished:
                 finished[key].set()
 
-    for jobs, title in ((sheet_jobs, "先画角色定妆图"), (scene_jobs, "开始出图")):
+    drawing = {(str(j.dest), j.sheet) for j in sheet_jobs}
+    later = [j for j in sheet_jobs if j.base and j.base[0] == "episode" and (str(j.dest), j.base[1]) in drawing]
+    rounds = (([j for j in sheet_jobs if j not in later], "先画角色定妆图"),
+              (later, "再画同一人物其他造型的定妆图"), (scene_jobs, "开始出图"))
+    for jobs, title in rounds:
         if not jobs or (stopped and not args.compare):
             continue
         print(f"{title}（{len(jobs)} 张，同时 {args.workers} 个请求）…")
         progress[:] = [0, len(jobs)]
         with cf.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
             list(pool.map(work, jobs))
-        lost = sorted({j.sheet for j, _ in out.failed if j.sheet}) if jobs is sheet_jobs else []
+        lost = sorted({j.sheet for j, _ in out.failed if j.sheet and j in jobs})
         if lost:
             print(f"  这些角色的定妆图没画成，这次用到他们的画面只用文字描述外貌：{'、'.join(lost)}")
     return out
@@ -600,7 +647,7 @@ def run_jobs(sheet_jobs: list[Job], scene_jobs: list[Job], sb: dict, args: argpa
 
 def update_manifest(ep_dir: Path, done: list) -> None:
     path = ep_dir / "images" / "_generated.json"
-    data = read_json(path)
+    data = be.read_json(path)
     stamp = datetime.now().isoformat(timespec="seconds")
     for job, file in done:
         entry = {"file": file.name, "provider": job.provider.key, "model": job.provider.model,
@@ -616,7 +663,7 @@ def update_sheet_manifest(done: list, cast: dict[str, str], style: str) -> None:
     stamp = datetime.now().isoformat(timespec="seconds")
     for folder in {job.dest for job, _ in done}:
         path = folder / "_generated.json"
-        data = read_json(path)
+        data = be.read_json(path)
         for job, file in done:
             if job.dest == folder:
                 data[job.sheet] = {"file": file.name, "provider": job.provider.key, "model": job.provider.model,
@@ -632,7 +679,13 @@ def dry_run_provider(args: argparse.Namespace) -> Provider | None:
     return found.get(key) if key else None
 
 
-def show_dry_run(sb: dict, scenes: list[dict], ep_dir: Path, args: argparse.Namespace) -> None:
+def describe_base(base: tuple[str, str]) -> str:
+    origin, look = base
+    return f"参考角色库里{look}的定妆图" if origin == "series" else f"参考{look}的定妆图"
+
+
+def show_dry_run(sb: dict, scenes: list[dict], ep_dir: Path, args: argparse.Namespace,
+                 library: sr.Series | None = None) -> None:
     style = sb.get("imageStyle") or ""
     aspect = sb.get("aspect", "9:16")
     cast = sb.get("cast") or {}
@@ -649,16 +702,22 @@ def show_dry_run(sb: dict, scenes: list[dict], ep_dir: Path, args: argparse.Name
         else:
             reason = "--no-refs" if no_refs else (f"{provider.label}不支持参考图" if provider else "没确定用哪个生图平台")
             print(f"{reason}：不带参考图，角色外貌写进提示词")
-    sheets = sheets_to_draw(scenes, cast, dest / be.CAST_DIR, style, limit)
-    for n in sheets:
-        print(f"定妆图 · {n}\n  {be.cast_sheet_prompt(n, cast[n], style)}")
+    sheets = plan_sheets(scenes, sb, dest / be.CAST_DIR, limit, library)
+    for n in sheets.reuse:
+        print(f"定妆图 · {n}：直接用系列「{library.name}」角色库里的")
+    for n in sheets.draw:
+        base = sheets.bases.get(n)
+        intro = sheet_intro(sr.person_of(sb, n, library)) if base else ""
+        print(f"定妆图 · {n}" + (f"（{describe_base(base)}）" if base else "")
+              + f"\n  {intro}{be.cast_sheet_prompt(n, cast[n], style)}")
     in_run = {sc["id"] for sc in scenes}
     for sc in scenes:
         names, follow = planned_refs(sc, cast, limit, by_id, dest, in_run)
         refs = [f"{n}（定妆图）" for n in names] + ([f"{follow}（上一格）"] if follow else [])
         print(f"{sc['id']} · {sc.get('visual', '')}" + (f"\n  参考图：{'、'.join(refs)}" if refs else ""))
         print(f"  {compose(sc, sc.get('prompt', ''), cast, names, bool(follow), style, aspect)}")
-    print(f"共 {len(scenes)} 张" + (f"，另有 {len(sheets)} 张定妆图" if sheets else "") + "（未调用接口）")
+    print(f"共 {len(scenes)} 张" + (f"，另有 {len(sheets.draw)} 张定妆图" if sheets.draw else "")
+          + (f"，{len(sheets.reuse)} 张定妆图用角色库里的" if sheets.reuse else "") + "（未调用接口）")
 
 
 def run(args: argparse.Namespace) -> dict:
@@ -672,17 +731,18 @@ def run(args: argparse.Namespace) -> dict:
         be.die(f"还没有 {be.rel(sb_path)}：请先运行 npm run storyboard -- {args.episode} 或 npm run voice -- {args.episode}")
     sb = be.load_storyboard(sb_path)
     be.validate(sb)
-    result: dict = {"done": 0, "failed": [], "fixed": [], "cost": 0.0, "spent": 0.0, "sheets": 0}
+    result: dict = {"done": 0, "failed": [], "fixed": [], "cost": 0.0, "spent": 0.0, "sheets": 0, "reused": []}
     cast = sb.get("cast") or {}
     style = sb.get("imageStyle") or ""
     no_refs = getattr(args, "no_refs", False)
+    library = sr.of_storyboard(sb)
 
     scenes = select_scenes(sb, ep_dir, args.episode, args)
     if not scenes:
         print("没有需要生成的图片（已有图片的分镜会跳过；要重画请用 --only 或 --force）")
         return result
     if args.dry_run:
-        show_dry_run(sb, scenes, ep_dir, args)
+        show_dry_run(sb, scenes, ep_dir, args, library)
         return result
     if not style.strip():
         be.die(f"还没有画风：storyboard.json 里的 imageStyle 是空的，各张图会画得五花八门。"
@@ -698,7 +758,7 @@ def run(args: argparse.Namespace) -> dict:
         if args.compare and not (args.only or args.force):
             todo = [sc for sc in scenes if not any((dest / f"{sc['id']}{ext}").exists() for ext in be.IMAGE_EXTS)]
         limit = 0 if no_refs else ref_limit(p.model)
-        batches.append((p, dest, todo, sheets_to_draw(todo, cast, dest / be.CAST_DIR, style, limit), limit))
+        batches.append((p, dest, todo, plan_sheets(todo, sb, dest / be.CAST_DIR, limit, library), limit))
     cost = 0.0
     for p, dest, todo, sheets, limit in batches:
         if not todo:
@@ -710,9 +770,12 @@ def run(args: argparse.Namespace) -> dict:
         cost += total
         note = f"，约 {total:.2f} 元" if yuan else "，单价未知"
         ids = ", ".join(sc["id"] for sc in todo[:12]) + (" 等" if n > 12 else "")
-        extra = f"，先画 {len(sheets)} 张角色定妆图（{'、'.join(sheets)}）" if sheets else ""
+        extra = f"，先画 {len(sheets.draw)} 张角色定妆图（{'、'.join(sheets.draw)}）" if sheets.draw else ""
+        reuse = f"，{'、'.join(sheets.reuse)} 直接用系列角色库里的定妆图" if sheets.reuse else ""
         refs = f"，共带 {sum(counts)} 张参考图" if sum(counts) else ""
-        print(f"{p.label}：生成 {n} 张（{ids}）{extra}{refs}{note}")
+        print(f"{p.label}：生成 {n} 张（{ids}）{extra}{reuse}{refs}{note}")
+        for name, base in sheets.bases.items():
+            print(f"  {name} 的定妆图{describe_base(base)}，保持长相一致")
         if not limit and not no_refs and any(sc.get("cast") for sc in todo):
             print(f"  {p.model} 不支持参考图，角色只用文字描述外貌，前后一致性会差一些"
                   "（Seedream、qwen-image-3.0 等模型支持参考图）")
@@ -746,9 +809,14 @@ def run(args: argparse.Namespace) -> dict:
         if args.compare:
             dest.mkdir(parents=True, exist_ok=True)
             be.write_json(dest / "_info.json", {"provider": p.key, "model": p.model})
-        sheet_jobs += [Job(p, {"id": n}, dest / be.CAST_DIR, sheet=n) for n in sheets]
+        if sheets.reuse:
+            for n in sheets.reuse:
+                sr.copy_to_episode(library, n, dest / be.CAST_DIR, cast[n], style)
+            print(f"{'、'.join(sheets.reuse)} 的定妆图用系列「{library.name}」角色库里的（不花钱）")
+            result["reused"] = list(dict.fromkeys(result["reused"] + sheets.reuse))
+        sheet_jobs += [Job(p, {"id": n}, dest / be.CAST_DIR, sheet=n, base=sheets.bases.get(n)) for n in sheets.draw]
         scene_jobs += [Job(p, sc, dest) for sc in todo]
-    out = run_jobs(sheet_jobs, order_jobs(scene_jobs, sb, no_refs), sb, args)
+    out = run_jobs(sheet_jobs, order_jobs(scene_jobs, sb, no_refs), sb, args, library)
 
     done = [(job, path) for job, path in out.done if not job.sheet]
     failed = [(job, reason) for job, reason in out.failed if not job.sheet]

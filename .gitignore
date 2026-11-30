@@ -9,5 +9,6 @@ __pycache__/
 public/episodes/*/storyboard.bak.json
 public/episodes/*/compare/
 public/episodes/
+public/series/
 texts/
 src/episodes.json
