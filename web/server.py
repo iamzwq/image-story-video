@@ -17,7 +17,6 @@ import argparse
 import asyncio
 import bisect
 import contextlib
-import filecmp
 import io
 import ipaddress
 import itertools
@@ -527,7 +526,6 @@ def detail(ep: str) -> dict:
                 cast_images[name] = file_url(sheet)
     data["sceneImages"] = scene_images
     data["castImages"] = cast_images
-    data["series"] = episode_series(sb, ep_dir) if sb else None
     timeline, durations, version = None, {}, None
     tl_path = ep_dir / "timeline.json"
     with contextlib.suppress(OSError, ValueError):
@@ -627,43 +625,11 @@ def file_url(path: Path) -> str:
     return public_url(path.relative_to(be.ASSET_DIR).as_posix())
 
 
-def episode_series(sb: dict, ep_dir: Path) -> dict | None:
-    """一集和它所属系列的对照：画风一不一样，角色表里每个角色在角色库里的情况。不属于系列时为 None。
-    status：same 库里有、外貌一样；changed 库里有、外貌改过；new 库里还没有。
-    reusable：出图时可以直接用库里的定妆图；sheetSaved：这一集的定妆图和库里的是同一张。"""
-    name = str(sb.get("series") or "").strip()
-    if not name:
-        return None
-    info = {"name": name, "exists": False, "error": "", "imageStyle": "", "styleMatch": False, "cast": {}}
-    try:
-        library = call_quietly(sr.load, name)
-    except HttpError as err:
-        return {**info, "error": err.message}
-    style = str(sb.get("imageStyle") or "")
-    cast = sb.get("cast") if isinstance(sb.get("cast"), dict) else {}
-    sheet_dir = ep_dir / "images" / be.CAST_DIR
-    for n, look in cast.items():
-        entry = library.cast.get(n) if library else None
-        lib_sheet = library.sheet(n) if entry else None
-        ep_sheet = be.find_cast_image(sheet_dir, n)
-        info["cast"][n] = {
-            "status": "new" if not entry else "same" if sr.same_text(entry["look"], look) else "changed",
-            "person": sr.person_of(sb, n, library),
-            "sheet": file_url(lib_sheet) if lib_sheet else None,
-            "reusable": bool(entry and sr.reusable_sheet(library, n, str(look), style)),
-            "sheetSaved": bool(ep_sheet and lib_sheet and filecmp.cmp(ep_sheet, lib_sheet, shallow=False)),
-        }
-    if library:
-        info.update(exists=True, imageStyle=library.style, styleMatch=sr.same_text(library.style, style))
-    return info
-
-
 def series_view(series: sr.Series, episodes: list[dict]) -> dict:
-    made = series.manifest()
     cast = {}
-    for n, e in series.cast.items():
+    for n, look in series.cast.items():
         sheet = series.sheet(n)
-        cast[n] = {**e, "sheet": file_url(sheet) if sheet else None, "sheetState": sr.sheet_state(series, n, made)}
+        cast[n] = {"look": look, "sheet": file_url(sheet) if sheet else None}
     return {"name": series.name, "error": "", "imageStyle": series.style, "cast": cast, "episodes": episodes}
 
 
@@ -682,22 +648,22 @@ def list_series() -> dict:
     return {"series": out}
 
 
-def clean_series_cast(cast, old: dict[str, dict]) -> dict[str, dict[str, str]]:
-    """网页上改过的角色库：只能改人物名、外貌设定和说明，或者删掉造型（加造型要从视频的角色表里加）。"""
+def clean_series_cast(cast, old: dict[str, str]) -> dict[str, str]:
+    """网页上改过的角色库：只能改外貌设定，或者删掉角色（新角色在出图时自动存进来）。"""
     if not isinstance(cast, dict):
         raise HttpError(400, "角色库的格式不对")
-    out: dict[str, dict[str, str]] = {}
-    for name, entry in cast.items():
+    out: dict[str, str] = {}
+    for name, value in cast.items():
         if name not in old:
-            raise HttpError(400, f"角色库里没有「{name}」：要加造型，请在视频的「整体设置」里点「加入系列库」")
-        if not isinstance(entry, dict) or not all(isinstance(entry.get(k, ""), str) for k in ("person", "look", "note")):
-            raise HttpError(400, f"「{name}」的格式不对")
-        look = entry.get("look", "").strip()
+            raise HttpError(400, f"角色库里没有「{name}」：新角色会在出图时自动存进角色库")
+        if not isinstance(value, str):
+            raise HttpError(400, f"「{name}」的外貌设定必须是文字")
+        look = value.strip()
         if not look:
             raise HttpError(400, f"「{name}」的外貌设定不能是空的")
-        if len(look) > 500 or len(entry.get("note", "")) > 200 or len(entry.get("person", "")) > 20:
-            raise HttpError(400, f"「{name}」的内容太长了")
-        out[name] = {"person": entry.get("person", "").strip() or name, "look": look, "note": entry.get("note", "").strip()}
+        if len(look) > 500:
+            raise HttpError(400, f"「{name}」的外貌设定太长了")
+        out[name] = look
     return out
 
 
@@ -753,7 +719,7 @@ def estimate_images(ep: str, opts: dict) -> dict:
     sheets = gi.plan_sheets(scenes, sb, dest / be.CAST_DIR, limit, library)
     cost, counts = gi.plan_cost(provider.model, scenes, sheets, cast, limit, {sc["id"]: sc for sc in sb["scenes"]}, dest)
     return {"count": len(scenes), "ids": [sc["id"] for sc in scenes], "sheets": sheets.draw, "reused": sheets.reuse,
-            "sheetBases": len(sheets.bases), "refs": sum(counts), "cost": round(cost, 2),
+            "refs": sum(counts), "cost": round(cost, 2),
             "priceKnown": gi.estimate(provider.model) is not None, "provider": provider.label,
             "refsSupported": gi.ref_limit(provider.model) > 0}
 
@@ -1277,7 +1243,7 @@ def api_create_series(req: Request) -> dict:
 
 @route("PUT", r"/api/series/([^/]+)")
 def api_save_series(req: Request, name: str) -> dict:
-    """改系列的画风，或者改、删角色库里的造型（删掉的造型连定妆图一起删）。只改传过来的部分。"""
+    """改系列的画风，或者改、删角色库里的角色（删掉的角色连定妆图一起删）。只改传过来的部分。"""
     with SERIES_LOCK:
         series = load_series(name)
         if "imageStyle" in req.body:
@@ -1286,26 +1252,10 @@ def api_save_series(req: Request, name: str) -> dict:
             series.style = req.body["imageStyle"].strip()
         if "cast" in req.body:
             cast = clean_series_cast(req.body["cast"], series.cast)
-            sr.remove_looks(series, [n for n in series.cast if n not in cast])
+            sr.remove_cast(series, [n for n in series.cast if n not in cast])
             series.cast = cast
         sr.save(series)
     return list_series()
-
-
-@route("POST", r"/api/series/([^/]+)/cast")
-def api_add_to_series(req: Request, name: str) -> dict:
-    """把一集角色表里的角色（外貌设定和定妆图）加入角色库；names 不给就是全部。"""
-    name = series_name(name)
-    ep = str(req.body.get("episode") or "")
-    check_episode(ep)
-    names = req.body.get("names")
-    if names is not None and not (isinstance(names, list) and all(isinstance(n, str) for n in names)):
-        raise HttpError(400, "角色名的格式不对")
-    if jobs.active(ep):
-        raise HttpError(409, BUSY)
-    with SERIES_LOCK:
-        _, added = call_quietly(sr.add_from_episode, name, ep, names or None)
-    return {"added": added}
 
 
 def reveal(path: Path) -> None:

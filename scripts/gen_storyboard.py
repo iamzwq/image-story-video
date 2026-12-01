@@ -8,7 +8,7 @@
     npm run storyboard -- 002 --force    已有分镜时重新生成（旧文件备份为 storyboard.bak.json）
     npm run storyboard -- 002 --images 20    整集只用 20 张图，每张图对应一段较长的台词
     npm run storyboard -- 002 --style    给已有的分镜按内容重新推荐画风（只改 imageStyle）
-    npm run storyboard -- 004 --series 中国历史    这一集属于系列「中国历史」：用系列的画风，人物沿用系列角色库里的造型
+    npm run storyboard -- 004 --series 中国历史    这一集属于系列「中国历史」：用系列的画风，文案中出现的库内人物直接沿用
 
 大模型在 .env 里配置（LLM_BASE_URL / LLM_API_KEY / LLM_MODEL），任何兼容 OpenAI 协议的服务都可以。
 模型先按内容推荐画风、定角色表（反复出现的人物和他们固定的外貌），再决定「哪几句合成一个画面」和每个画面的描述、提示词，
@@ -84,24 +84,21 @@ CAST_PROMPT = """你是连环画的人物设计师。下面是一期短视频的
 要求：
 1. 只列需要在两个以上画面里画出来的具体人物：有名有姓的人物（如秦始皇、魏忠贤），以及贯穿一段内容的类型人物（如某个朝代的皇帝、某个藩镇的节度使）。文案泛泛讲道理时反复出现的类型人物（如泛指的「皇帝」），也可以设定一个固定形象。只出现一次的人物，以及群臣、士兵、百姓这类群像不要列。通常 3–10 个，没有就输出空列表。
 2. 同一个称呼在文中指不同时代的不同人时（例如先讲东汉的皇帝，后讲明朝的皇帝），要拆成不同的角色，名字里写明时代或身份，例如「东汉少年皇帝」「明熹宗」。
-3. 同一个人物在文中的年龄、身份变化很大，一套外貌画不下来时（例如从放牛娃到皇帝、从壮年到晚年），拆成几个造型，name 写「人物名（造型）」，例如「朱元璋（少年）」「朱元璋（洪武帝）」。变化不大的不要拆。
-4. name：角色名，2–10 个字，不能重复。分镜提示词会直接用这个名字指代人物。
-5. person：人物名。同一个人的几个造型写同一个人物名，只有一个造型时和 name 相同。
-6. look：外貌设定，40–80 字，只写看得见、而且在各个画面里都不变的特征：性别、年龄段、脸型五官、发型胡须、体型，以及服饰的款式、主色和标志性配饰。服饰要符合人物所处的历史时期。不写动作、表情、场景和画风。同一个人的几个造型，脸型五官要写得一样。
-7. 各角色的年龄、体型和服饰主色要有明显区别，一眼能分清。"""
+3. name：角色名，2–10 个字，不能重复。分镜提示词会直接用这个名字指代人物。
+4. look：外貌设定，40–80 字，只写看得见、而且在各个画面里都不变的特征：性别、年龄段、脸型五官、发型胡须、体型，以及服饰的款式、主色和标志性配饰。服饰要符合人物所处的历史时期。不写动作、表情、场景和画风。
+5. 各角色的年龄、体型和服饰主色要有明显区别，一眼能分清。"""
 
-# 这一集属于系列、角色库里有人物时，追加在 CAST_PROMPT 后面
+# 这一集属于系列、且角色库里有名字在文案中出现过的人物时，追加在 CAST_PROMPT 后面
 SERIES_CAST_RULES = """
 
-这一集属于一个系列，文案前面附上了系列的角色库（前几集定好的人物造型）。同一个人物要在整个系列里长得一样：
-8. 文中的人物在角色库里有、而且库里有适合这一集的造型（年龄、身份、服饰都对得上）时，直接沿用：name、person、look 都照抄库里的。文中用别名、尊号、官职称呼的也是同一个人（例如嬴政和秦始皇）。沿用的人物在这一集只出场一次也要列出来。
-9. 角色库里有这个人物，但库里的造型都和他在这一集的年龄、身份对不上时，新设计一个造型：name 写「人物名（造型）」，不能和库里已有的名字重复；person 照抄库里的人物名；look 保留库里这个人物不随年龄改变的特征（脸型、五官、体型、痣疤等），年龄、发型胡须、服饰按这一集来写。
-10. 角色库里没有的人物照常设计。不要让不同的人沿用同一个造型，哪怕身份相同（例如都是皇帝）。"""
+这一集属于一个系列，文案前面附上了系列角色库里在本集文案中出现过的人物。同一个人物要在整个系列里长得一样：
+6. 列表里的人物如果和文中讲的是同一个人，直接沿用：name 和 look 原样照抄库里的；哪怕这一集只出场一次也要列出来。
+7. 角色库里没有的人物照常设计。不要让不同的人沿用同一个角色（哪怕身份相同，例如不同朝代的皇帝）。"""
 
 CAST_FORMAT = """
 
 只输出 JSON，不要输出解释，格式：
-{"cast":[{"name":"东汉少年皇帝","person":"东汉少年皇帝","look":"……"}]}"""
+{"cast":[{"name":"东汉少年皇帝","look":"……"}]}"""
 
 COMIC_RULES = """连环画规则（整集的画面要像一本连环画，前后连贯）：
 1. 角色表里的人物出场时，prompt 里直接写角色名，不要再写他的长相和服饰（出图时会按角色表统一补上），例如「东汉少年皇帝端坐御座」。角色表以外的人物（群臣、士兵、百姓等）照常描述。
@@ -461,78 +458,65 @@ def clean_name(value) -> str:
     return name.replace("(", "（").replace(")", "）")
 
 
-def check_cast(obj, library: sr.Series | None = None) -> tuple[dict[str, str], dict[str, str]]:
-    """返回 ({角色名: 外貌设定}, {角色名: 人物名})。沿用角色库里的造型时，外貌设定和人物名都照抄库里的。"""
+def check_cast(obj, matched: dict[str, str] | None = None) -> dict[str, str]:
+    """返回 {角色名: 外貌设定}。沿用角色库里的角色时，外貌设定原样照抄库里的。"""
     items = obj.get("cast") if isinstance(obj, dict) else obj
     if not isinstance(items, list):
         raise PlanError("没有 cast 数组")
     cast: dict[str, str] = {}
-    persons: dict[str, str] = {}
     stems: set[str] = set()
     for item in items:
         if not isinstance(item, dict):
             continue
         name = clean_name(item.get("name"))
-        entry = library.cast.get(name) if library else None
-        if entry:
-            look, person = entry["look"], entry["person"]
-        else:
-            look = " ".join(str(item.get("look") or "").split())[:160]
-            person = clean_name(item.get("person"))
-            person = person if 0 < len(person) <= 12 else name
+        in_lib = bool(matched and name in matched)
+        look = matched[name] if in_lib else " ".join(str(item.get("look") or "").split())[:160]
         stem = be.cast_filename(name)
-        if not name or not look or (len(name) > 12 and not entry) or stem in stems:
+        if not name or not look or (len(name) > 12 and not in_lib) or stem in stems:
             continue
         stems.add(stem)
         cast[name] = look
-        persons[name] = person
         if len(cast) == MAX_CAST:
             break
-    return cast, persons
+    return cast
 
 
-def library_listing(library: sr.Series, text: str, budget: int = 12000) -> str:
-    """把角色库写给大模型看：文案里提到名字的人物排在前面，太长时后面的不写。"""
-    def mentioned(name: str, entry: dict) -> bool:
-        return any(k and k in text for k in (re.sub(r"（.*?）", "", name), entry["person"]))
-
+def matched_library(library: sr.Series, text: str, budget: int = 12000) -> tuple[dict[str, str], str]:
+    """只筛选名字在当前文案里出现过的角色库人物，避免库大了浪费字数或串戏。"""
+    matched: dict[str, str] = {}
     lines: list[str] = []
     size = 0
-    for name, e in sorted(library.cast.items(), key=lambda kv: not mentioned(*kv)):
-        line = (f"- name：{name}；person：{e['person']}" + (f"；说明：{e['note']}" if e["note"] else "")
-                + f"；look：{e['look']}")
+    for name, look in library.cast.items():
+        if name not in text:
+            continue
+        line = f"- {name}：{look}"
         size += len(line)
         if size > budget:
             break
+        matched[name] = look
         lines.append(line)
-    return f"系列「{library.name}」的角色库：\n" + "\n".join(lines)
+    if not lines:
+        return {}, ""
+    return matched, f"系列「{library.name}」角色库里本集出现过的人物：\n" + "\n".join(lines)
 
 
 def design_cast(cfg, heading: str, text: str, warnings: list[str],
-                library: sr.Series | None = None) -> tuple[dict[str, str], dict[str, str]]:
-    """让大模型列出反复出现的人物并固定外貌，返回 ({角色名: 外貌设定}, {角色名: 人物名})。
-    library 是这一集所属系列的角色库：库里有、造型合适的人物直接沿用，库里的人物换了造型的保持长相一致。"""
+                library: sr.Series | None = None) -> dict[str, str]:
+    """让大模型列出反复出现的人物并固定外貌，返回 {角色名: 外貌设定}。
+    library 是这一集所属系列的角色库：只在文案里提到库中人物名字时才递给大模型沿用。"""
     print(f"正在用 {env('LLM_MODEL')} 设计角色表（反复出现的人物和他们固定的外貌）…")
-    library = library if library and library.cast else None
-    system = CAST_PROMPT + (SERIES_CAST_RULES if library else "") + CAST_FORMAT
-    listing = f"{library_listing(library, text)}\n\n" if library else ""
+    matched, listing = matched_library(library, f"{heading}\n{text}") if library and library.cast else ({}, "")
+    system = CAST_PROMPT + (SERIES_CAST_RULES if listing else "") + CAST_FORMAT
+    prefix = f"{listing}\n\n" if listing else ""
     try:
-        cast, persons = ask_json(cfg, system, f"视频标题：{heading}\n\n{listing}文案：\n{text[:12000]}",
-                                 lambda obj: check_cast(obj, library))
+        cast = ask_json(cfg, system, f"视频标题：{heading}\n\n{prefix}文案：\n{text[:12000]}",
+                        lambda obj: check_cast(obj, matched))
     except PlanError as err:
         warnings.append(f"没能让模型设计角色表（{err}），cast 是空的，同一人物在不同画面里可能长得不一样")
-        return {}, {}
-    known = {e["person"] for e in library.cast.values()} if library else set()
-
-    def label(name: str) -> str:
-        if library and name in library.cast:
-            return f"{name}（沿用角色库）"
-        if persons[name] in known:
-            return f"{name}（{persons[name]}的新造型）"
-        return name
-
+        return {}
+    label = lambda name: f"{name}（沿用角色库）" if name in matched else name
     print(f"  角色表：{'、'.join(label(n) for n in cast)}" if cast else "  文案里没有需要固定形象的人物")
-    return cast, persons
+    return cast
 
 
 def consistency_hint(episode: str, scenes: list[dict]) -> str | None:
@@ -563,10 +547,6 @@ def restyle_storyboard(episode: str) -> bool:
         shutil.copyfile(sb_path, ep_dir / "storyboard.bak.json")
         be.write_json(sb_path, sb)
         print("已更新画风，旧分镜备份为 storyboard.bak.json")
-        library = sr.of_storyboard(sb)
-        if library and library.style.strip() and not sr.same_text(library.style, style):
-            print(f"注意：这一集属于系列「{library.name}」，新画风和系列的不一样：角色库里的定妆图不能直接用，"
-                  "出图时会参考它们按新画风重画")
     elif style:
         print("和现在的画风一样，分镜没有改动")
     for w in warnings:
@@ -593,7 +573,7 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, aspect
         be.check_image_count(image_count, [n for n in sizes if n])
     library = sr.load(series) if series else None
     if series:
-        print(f"这一集属于系列「{series}」：" + (f"角色库里有 {len(library.cast)} 个人物造型" if library
+        print(f"这一集属于系列「{series}」：" + (f"角色库里有 {len(library.cast)} 个角色" if library
                                           else "还没有这个系列，写完分镜后新建"))
     title, subtitle = be.titles_from_filename(md_path)
     heading = f"{title}{'——' + subtitle if subtitle else ''}"
@@ -606,7 +586,7 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, aspect
     else:
         style = design_style(cfg, heading, full_text, warnings,
                              on_fail=f"imageStyle 先空着，出图前运行 npm run storyboard -- {episode} --style 再推荐一次，或者自己填写")
-    cast, persons = design_cast(cfg, heading, full_text, warnings, library)
+    cast = design_cast(cfg, heading, full_text, warnings, library)
     # 按替换读音后的文字合成，和之后 voice 用的缓存一致，不会重复合成
     spoken = {t: be.apply_pronunciation(t, pron)[0] for _, ts in pieces for t in ts}
     be.synth_all(list(spoken.values()), voice, rate)
@@ -673,8 +653,7 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, aspect
     if sb_path.exists():
         shutil.copyfile(sb_path, ep_dir / "storyboard.bak.json")
         print("旧分镜已备份为 storyboard.bak.json")
-    be.write_json(sb_path, be.new_storyboard(md_path, voice, rate, aspect, scenes, pron, cast, style, series,
-                                             {n: p for n, p in persons.items() if p != n}))
+    be.write_json(sb_path, be.new_storyboard(md_path, voice, rate, aspect, scenes, pron, cast, style, series))
     if series and (library is None or not library.style.strip()):
         created = library is None
         library = library or sr.Series(series, "", {})
@@ -691,10 +670,6 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, aspect
         followed = sum(1 for s in images if s.get("follow"))
         print(f"角色表写在 storyboard.json 的 cast 里（{len(cast)} 个角色）。出图时会先给每个角色画一张定妆图，"
               f"再作为参考图让人物前后一致；{followed} 个画面延续上一格的场景")
-        new = [n for n in cast if not (library and n in library.cast)]
-        if series and new:
-            print(f"角色库里还没有 {'、'.join(new)}：这一集出好图、确认人物满意后，可以加入角色库，之后几集就能沿用："
-                  f"npm run series -- {series} --add {episode}")
     if image_count is not None:
         seconds = sum(d for _, _, lines in sections for _, d in lines) / len(images)
         print(f"平均每张图停留约 {seconds:.0f} 秒"
@@ -728,7 +703,7 @@ def main() -> None:
     parser.add_argument("--images", type=int, help="整集只用这么多张图（每张图对应一段较长的台词），不加就每 5–10 秒一张")
     parser.add_argument("--style", action="store_true", help="给已有的分镜按内容重新推荐画风，只改 imageStyle（旧文件会备份）")
     parser.add_argument("--series", metavar="系列名",
-                        help="这一集属于哪个系列：画风用系列的，人物沿用系列角色库里的造型；还没有这个系列时新建。"
+                        help="这一集属于哪个系列：画风用系列的，文案中出现的库内人物直接沿用；还没有这个系列时新建。"
                              "重写分镜（--force）时不写就沿用原来的系列")
     parser.add_argument("--no-series", action="store_true", help="重写分镜时不再属于原来的系列")
     args = parser.parse_args()

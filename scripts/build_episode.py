@@ -561,10 +561,9 @@ def chapter_scene(n: int, unit: dict, texts: list[str]) -> dict:
 
 def new_storyboard(md_path: Path, voice: str, rate: str, aspect: str, scenes: list[dict],
                    pronunciation: dict[str, str] | None = None, cast: dict[str, str] | None = None,
-                   style: str | None = None, series: str | None = None,
-                   cast_person: dict[str, str] | None = None) -> dict:
+                   style: str | None = None, series: str | None = None) -> dict:
     title, subtitle = titles_from_filename(md_path)
-    sb = {
+    return {
         "title": title,
         "subtitle": subtitle,
         **({"series": series} if series else {}),
@@ -578,11 +577,8 @@ def new_storyboard(md_path: Path, voice: str, rate: str, aspect: str, scenes: li
         "imageStyle": style or "",
         "negativePrompt": DEFAULT_NEGATIVE,
         "cast": cast or {},
+        "scenes": scenes,
     }
-    if cast_person:
-        sb["castPerson"] = cast_person
-    sb["scenes"] = scenes
-    return sb
 
 
 def time_groups(durations: list[float]) -> list[tuple[int, int]]:
@@ -770,10 +766,6 @@ def validate(sb: dict) -> None:
             die(f"角色名「{name}」和「{other}」去掉空格、符号后相同，定妆图会重名，请改掉一个")
     if not isinstance(sb.get("series", ""), str):
         die('series（所属系列）应该是系列名，例如 "中国历史"；不属于系列就删掉这一项')
-    person = sb.get("castPerson") or {}
-    if not isinstance(person, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.strip()
-                                               for k, v in person.items()):
-        die('castPerson 的格式应该是 {"角色名": "人物名", ...}，用来标出同一个人物的不同造型')
     earlier: set[str] = set()
     for sc in scenes:
         names = sc.get("cast", [])
@@ -1104,8 +1096,8 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
         "> 本文件由 `npm run voice -- " + episode + "` 自动生成，修改提示词请改 storyboard.json。",
         "",
         f"- 进度：需要 {len(need)} 张图，已有 {len(have)} 张，还差 {len(need) - len(have)} 张",
-        *([f"- 系列：{sb['series']}（角色库在 `{rel(ASSET_DIR / 'series' / sb['series'])}/`，外貌设定和画风都和库里一样的角色，"
-           "出图时直接用库里的定妆图）"] if sb.get("series") else []),
+        *([f"- 系列：{sb['series']}（角色库在 `{rel(ASSET_DIR / 'series' / sb['series'])}/`，库里已有定妆图的角色"
+           "出图时直接复用，新角色画完定妆图后自动存入）"] if sb.get("series") else []),
         f"- 画面比例：{aspect}（建议 {width}×{height} 或更高分辨率）",
         f"- 统一画风（已拼在每条提示词末尾）：{style}" if style.strip() else
         f"- 统一画风：还没有（imageStyle 是空的），运行 `npm run storyboard -- {episode} --style` 让大模型按内容推荐，或者自己填写",

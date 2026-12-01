@@ -30,8 +30,6 @@ export type Storyboard = {
   pronunciation?: Record<string, string>;
   imageStyle?: string;
   cast?: Record<string, string>;
-  /** 角色名 → 人物名：同一个人物的不同造型；没写的角色，人物名就是角色名 */
-  castPerson?: Record<string, string>;
   scenes: Scene[];
   [key: string]: unknown;
 };
@@ -79,36 +77,11 @@ export type EpisodeSummary = {
 
 export type SceneImage = { url: string; prompt: string | null; model: string | null };
 
-/** 角色表里的一个角色在系列角色库里的情况 */
-export type CastInSeries = {
-  /** same：库里有、外貌一样；changed：库里有、外貌改过；new：库里还没有 */
-  status: "same" | "changed" | "new";
-  person: string;
-  /** 库里同名造型的定妆图 */
-  sheet: string | null;
-  /** 出图时可以直接用库里的定妆图 */
-  reusable: boolean;
-  /** 这一集的定妆图和库里的是同一张 */
-  sheetSaved: boolean;
-};
-
-/** 一集和它所属系列的对照 */
-export type EpisodeSeries = {
-  name: string;
-  exists: boolean;
-  error: string;
-  imageStyle: string;
-  styleMatch: boolean;
-  cast: Record<string, CastInSeries>;
-};
-
 export type EpisodeDetail = EpisodeSummary & {
   script: { name: string; text: string } | null;
   storyboard: Storyboard | null;
   sceneImages: Record<string, SceneImage>;
   castImages: Record<string, string>;
-  /** 所属系列；不属于系列时是 null */
-  series: EpisodeSeries | null;
   timeline: Timeline | null;
   timelineVersion: string | null;
   durations: Record<string, number>;
@@ -138,8 +111,6 @@ export type Estimate = {
   sheets: string[];
   /** 直接用系列角色库里定妆图的角色 */
   reused: string[];
-  /** 要画的定妆图里，有几张参考同一人物已有的定妆图 */
-  sheetBases: number;
   refs: number;
   cost: number;
   priceKnown: boolean;
@@ -150,18 +121,12 @@ export type Estimate = {
 /** series 为空字符串时不属于系列 */
 export type StoryboardOptions = { voice: string; rate: string; aspect: string; images: number | null; series: string };
 
-/** 系列角色库里的一个造型 */
-export type SeriesLook = { person: string; look: string; note: string };
-
-/** ok：可以直接用；none：还没有；look：按改之前的外貌画的；style：按别的画风画的 */
-export type SheetState = "ok" | "none" | "look" | "style";
-
 export type Series = {
   name: string;
   /** series.json 有问题时的说明 */
   error: string;
   imageStyle: string;
-  cast: Record<string, SeriesLook & { sheet: string | null; sheetState: SheetState }>;
+  cast: Record<string, { look: string; sheet: string | null }>;
   episodes: { id: string; title: string }[];
 };
 
@@ -226,10 +191,6 @@ export const formatTime = (epochSeconds: number) =>
 
 /** 会读出来的字：汉字、字母、数字，不算标点、空格和 Markdown 符号 */
 export const speakableChars = (text: string) => text.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
-
-/** 比较外貌设定、画风：只差空白也算一样（和后台的比较方法相同） */
-export const sameText = (a?: string, b?: string) =>
-  (a ?? "").split(/\s+/).filter(Boolean).join(" ") === (b ?? "").split(/\s+/).filter(Boolean).join(" ");
 
 // 用已经做好的几集校准：+5% 语速时实际约每秒 4.5 个字（含开场和章节停顿），折算成正常语速约 4.3
 const CHARS_PER_SECOND = 4.3;

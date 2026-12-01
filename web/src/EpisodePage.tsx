@@ -188,56 +188,6 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
 
   const openImages = (req: ImagesRequest) => setDialog({ kind: "images", request: req });
 
-  const seriesName = detail.series?.name ?? "";
-  const seriesUrl = `/api/series/${encodeURIComponent(seriesName)}`;
-
-  const addToSeries = (names: string[], replace: boolean) => {
-    const run = async () => {
-      setDialog(null);
-      setNotice(null);
-      try {
-        const res = await request<{ added: string[] }>(`${seriesUrl}/cast`, "POST", { episode: id, names });
-        await load();
-        setNotice({
-          tone: "ok",
-          text: `已存进系列「${seriesName}」的角色库：${res.added.join("、")}。这个系列之后的视频写分镜时会沿用。`,
-        });
-      } catch (e) {
-        setNotice({ tone: "error", text: errorText(e) });
-      }
-    };
-    if (!replace) {
-      run();
-      return;
-    }
-    setDialog({
-      kind: "confirm",
-      title: "更新系列角色库",
-      body: `系列「${seriesName}」角色库里的${names.join("、")}会换成这一集的外貌设定和定妆图，之后写分镜、出图都按新的来。已经做好的视频不受影响，它们用的是自己文件夹里的定妆图。`,
-      action: "更新",
-      run,
-    });
-  };
-
-  const setSeriesStyle = () =>
-    setDialog({
-      kind: "confirm",
-      title: "定为系列画风",
-      body: `系列「${seriesName}」的画风会换成这一集的，之后新写分镜的视频都用它。已经做好的视频不受影响；角色库里按原来画风画的定妆图不能直接用了，出图时会参考它们按新画风重画。`,
-      action: "定为系列画风",
-      run: async () => {
-        setDialog(null);
-        setNotice(null);
-        try {
-          await request(seriesUrl, "PUT", { imageStyle: saved?.imageStyle ?? "" });
-          await load();
-          setNotice({ tone: "ok", text: `系列「${seriesName}」的画风已经换成这一集的。` });
-        } catch (e) {
-          setNotice({ tone: "error", text: errorText(e) });
-        }
-      },
-    });
-
   const restyle = () =>
     setDialog({
       kind: "confirm",
@@ -565,14 +515,12 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
               <StoryboardSettings
                 sb={sb}
                 castImages={detail.castImages}
-                series={detail.series}
+                savedSeries={detail.series}
                 locked={locked}
-                dirty={dirty}
                 defaultOpen={have === 0}
                 onUpdate={update}
                 onRestyle={restyle}
                 onZoom={(url, alt) => setDialog({ kind: "zoom", url, alt })}
-                seriesActions={{ addToSeries, setSeriesStyle }}
               />
               <SceneList
                 detail={detail}
@@ -926,7 +874,6 @@ const ImagesDialog: React.FC<{
             用 <strong>{estimate.provider}</strong> 生成 {estimate.count} 张图（{estimate.ids.slice(0, 8).join("、")}
             {estimate.ids.length > 8 ? " 等" : ""}）
             {estimate.sheets.length ? `，先画 ${estimate.sheets.length} 张角色定妆图（${estimate.sheets.join("、")}）` : ""}
-            {estimate.sheetBases ? `，其中 ${estimate.sheetBases} 张参考同一人物已有的定妆图` : ""}
             {estimate.reused.length ? `，${estimate.reused.join("、")} 直接用系列角色库里的定妆图` : ""}
             {estimate.refs ? `，共带 ${estimate.refs} 张参考图` : ""}。
           </p>

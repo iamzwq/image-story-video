@@ -201,7 +201,7 @@ export const StoryboardOptionsForm: React.FC<{
       value={value.series}
       disabled={disabled}
       onChange={(series) => onChange({ ...value, series })}
-      hint="做一个系列的视频时选：AI 写分镜会用系列的画风，人物沿用系列角色库里的造型，跨集长得一样"
+      hint="做一个系列的视频时选：画风自动统一，新角色出图时自动存进角色库，跨集重逢的人物自动保持长相一致"
     />
   </div>
 );
