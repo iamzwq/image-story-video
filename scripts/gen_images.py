@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -425,23 +426,34 @@ def plan_refs(sc: dict, cast: dict[str, str], limit: int, has_sheet: Callable[[s
               follow: str | None) -> tuple[list[str], str | None]:
     """这个画面带哪些参考图：(用定妆图的角色名, 上一格的分镜编号)。角色优先，名额不够时不带上一格。
     has_sheet(角色名) 判断定妆图在不在；follow 是能用的上一格，没有图时为 None。"""
-    names = [n for n in dict.fromkeys(sc.get("cast") or []) if n in cast][:min(limit, MAX_CAST_REFS)]
-    names = [n for n in names if has_sheet(n)]
+    names = [n for n in dict.fromkeys(sc.get("cast") or []) if n in cast and has_sheet(n)][:min(limit, MAX_CAST_REFS)]
     return names, (follow if follow and len(names) < limit else None)
 
 
 def planned_refs(sc: dict, cast: dict[str, str], limit: int, by_id: dict, dest: Path,
-                 in_run: set[str]) -> tuple[list[str], str | None]:
-    """预估费用、预览时用：假定要用的定妆图都能画好；上一格已经有图，或者这次也会画。"""
+                 in_run: set[str], ready_sheets: set[str]) -> tuple[list[str], str | None]:
+    """预估费用、预览时用：只把真正会有定妆图的角色算进参考图；上一格已经有图，或者这次也会画。"""
     src = be.follow_source(by_id, sc)
     ok = src if src and (src in in_run or be.image_file(dest, src)) else None
-    return plan_refs(sc, cast, limit, lambda _: True, ok)
+    return plan_refs(sc, cast, limit, lambda n: n in ready_sheets, ok)
 
 
 @dataclass
 class SheetPlan:
-    draw: list[str] = field(default_factory=list)  # 要画定妆图的角色
+    draw: list[str] = field(default_factory=list)  # 要新画定妆图的角色（全集出场 ≥ 2 个画面）
     reuse: list[str] = field(default_factory=list)  # 直接复用系列角色库里定妆图的角色
+    ready: set[str] = field(default_factory=set)  # 这一轮出分镜时实际会有定妆图的角色（已有本地图 + reuse + draw）
+
+
+def sheet_eligible(sb: dict) -> set[str]:
+    """全集非复用分镜里出场 2 个及以上画面的角色才值得新画定妆图。"""
+    counts = Counter(
+        n
+        for sc in sb.get("scenes", [])
+        if sc.get("type") != "chapter" and not sc.get("reuse")
+        for n in dict.fromkeys(sc.get("cast") or [])
+    )
+    return {n for n, c in counts.items() if c >= 2}
 
 
 def plan_cost(model: str, todo: list[dict], sheets: SheetPlan, cast: dict[str, str], limit: int, by_id: dict,
@@ -449,13 +461,14 @@ def plan_cost(model: str, todo: list[dict], sheets: SheetPlan, cast: dict[str, s
     """预估这一批图的费用（元，单价未知的按 0 算），以及每张分镜带几张参考图。"""
     in_run = {sc["id"] for sc in todo}
     counts = [len(names) + bool(follow) for names, follow in
-              (planned_refs(sc, cast, limit, by_id, dest, in_run) for sc in todo)]
+              (planned_refs(sc, cast, limit, by_id, dest, in_run, sheets.ready) for sc in todo)]
     total = (estimate(model) or 0) * (len(todo) + len(sheets.draw)) + sum(ref_cost(model, k) for k in counts)
     return total, counts
 
 
 def plan_sheets(scenes: list[dict], sb: dict, sheet_dir: Path, limit: int, library: sr.Series | None) -> SheetPlan:
     """这些分镜要用的定妆图里，哪些要画、哪些直接复用系列角色库里的。
+    全集只出现在 1 个画面的角色不新画定妆图（系列库里已有定妆图时仍直接复用）；
     已经有定妆图、外貌设定和画风都没改过的角色不用管；自己放进去的图（没有生成记录）不会重画。"""
     plan = SheetPlan()
     if not limit:
@@ -463,13 +476,27 @@ def plan_sheets(scenes: list[dict], sb: dict, sheet_dir: Path, limit: int, libra
     cast = sb.get("cast") or {}
     style = sb.get("imageStyle") or ""
     made = be.read_json(sheet_dir / "_generated.json")
-    for n in dict.fromkeys(n for sc in scenes for n in plan_refs(sc, cast, limit, lambda _: True, None)[0]):
+    eligible = sheet_eligible(sb)
+
+    def has_candidate(n: str) -> bool:
+        return (n in eligible or be.find_cast_image(sheet_dir, n) is not None
+                or bool(library and n in library.cast and library.sheet(n)))
+
+    for n in dict.fromkeys(n for sc in scenes for n in plan_refs(sc, cast, limit, has_candidate, None)[0]):
         record = made.get(n) if isinstance(made.get(n), dict) else None
         has_local = be.find_cast_image(sheet_dir, n) is not None
         if has_local and not (record and (record.get("look") != cast[n] or record.get("style") != style)):
+            plan.ready.add(n)
             continue
-        # 本地还没有定妆图时，库里有就直接复用；本地已有但改过外貌或画风时，按新设定重画
-        (plan.reuse if not has_local and library and n in library.cast and library.sheet(n) else plan.draw).append(n)
+        # 本地还没有定妆图时，库里有就直接复用；否则只给全集出场 ≥ 2 次的角色新画定妆图
+        if not has_local and library and n in library.cast and library.sheet(n):
+            plan.reuse.append(n)
+            plan.ready.add(n)
+        elif n in eligible:
+            plan.draw.append(n)
+            plan.ready.add(n)
+        elif has_local:
+            plan.ready.add(n)
     return plan
 
 
@@ -667,7 +694,7 @@ def show_dry_run(sb: dict, scenes: list[dict], ep_dir: Path, args: argparse.Name
         print(f"定妆图 · {n}\n  {be.cast_sheet_prompt(n, cast[n], style)}")
     in_run = {sc["id"] for sc in scenes}
     for sc in scenes:
-        names, follow = planned_refs(sc, cast, limit, by_id, dest, in_run)
+        names, follow = planned_refs(sc, cast, limit, by_id, dest, in_run, sheets.ready)
         refs = [f"{n}（定妆图）" for n in names] + ([f"{follow}（上一格）"] if follow else [])
         print(f"{sc['id']} · {sc.get('visual', '')}" + (f"\n  参考图：{'、'.join(refs)}" if refs else ""))
         print(f"  {compose(sc, sc.get('prompt', ''), cast, names, bool(follow), style, aspect)}")

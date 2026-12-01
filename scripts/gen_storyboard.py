@@ -668,7 +668,7 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, aspect
     print(f"已写好分镜：{be.rel(sb_path)}（{len(images)} 个画面，其中 {reused} 个复用前面的图，需要出图 {len(images) - reused} 张）")
     if cast:
         followed = sum(1 for s in images if s.get("follow"))
-        print(f"角色表写在 storyboard.json 的 cast 里（{len(cast)} 个角色）。出图时会先给每个角色画一张定妆图，"
+        print(f"角色表写在 storyboard.json 的 cast 里（{len(cast)} 个角色）。出场 2 个及以上画面的角色出图时会先画定妆图，"
               f"再作为参考图让人物前后一致；{followed} 个画面延续上一格的场景")
     if image_count is not None:
         seconds = sum(d for _, _, lines in sections for _, d in lines) / len(images)

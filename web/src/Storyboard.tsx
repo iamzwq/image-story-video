@@ -146,7 +146,7 @@ const CastEditor: React.FC<{
       {names.length ? (
         <>
           <Hint>
-            出图时先给每个角色画一张定妆图，之后有这个角色的画面都参考它，让人物前后长得一样。外貌只写各个画面都不变的特征；改了外貌，下次出图会自动重画定妆图。
+            全集出场 2 个及以上画面的角色，出图时会先画一张定妆图作为参考，让人物前后长得一样；只出场 1 个画面的角色直接用文字描述外貌，不多画定妆图。改了外貌，下次出图会自动重画定妆图。
           </Hint>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] gap-3">
             {names.map((name) => (
