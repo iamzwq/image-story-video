@@ -2,7 +2,7 @@
 
 网页版（`npm run web`）能做的，命令行都能做，网页上的每个操作也都是在后台运行这些命令。下面这些只有命令行能做：对比不同生图平台或模型的效果、只导出一段或半分辨率的样片、硬件加速导出、在 Remotion 里逐帧预览，以及直接改 `storyboard.json` 里网页上没有入口的设置（停顿、背景音乐、复用前面的图片等）。
 
-网页和命令行用的是同一套文件（`texts/`、`public/episodes/`、`out/`），可以混着用。准备环境、填写 API Key 见 [README](../README.md#快速开始)，文案的写法见「[文案怎么写](../README.md#文案怎么写)」。命令行不会检查 uv 和 FFmpeg 装没装：运行一次 `npm run web` 按提示装好，或者按 README 里的命令自己装。
+网页和命令行用的是同一套文件（`texts/`、`public/episodes/`、`out/`，在 `.env` 里设置了 `DATA_DIR` 时都在那个文件夹里，见 README 的「[数据目录](../README.md#数据目录)」），可以混着用。准备环境、填写 API Key 见 [README](../README.md#快速开始)，文案的写法见「[文案怎么写](../README.md#文案怎么写)」。命令行不会检查 uv 和 FFmpeg 装没装：运行一次 `npm run web` 按提示装好，或者按 README 里的命令自己装。
 
 所有命令在项目文件夹里运行。**传给脚本的参数要写在 `--` 后面**，例如 `npm run images -- 001 --pilot`，否则参数会被 npm 拿走。
 
@@ -24,7 +24,7 @@ npm run make -- 002
 | 2. 检查、修改 | 看 `public/episodes/002/prompts.md`；改了 `storyboard.json` 就运行 `npm run voice -- 002` | 见「[修改视频内容](#修改视频内容)」 |
 | 3. 出图 | `npm run images -- 002 --pilot` 先试 4 张，满意后 `npm run images -- 002` | 第一次可以加 `--compare` 对比平台或模型 |
 | 4. 预览 | `npm run dev` | 浏览器左侧选 `ep002`，按空格播放；`ep002-cover` 是封面 |
-| 5. 导出 | `npm run render -- ep002`，封面 `npm run cover -- 002` | 成片在 `out/002.mp4`，封面在 `out/002-cover.jpg` |
+| 5. 导出 | `npm run render -- 002 --cover` | 成片在 `out/002.mp4`，封面在 `out/002-cover.jpg`；不加 `--cover` 只导出视频，单独生成封面用 `npm run cover -- 002` |
 
 - **没配置大模型**：可以让 AI 助手写分镜（001 就是这样写的），或者运行 `npm run voice -- 002` 按配音时长生成草稿，再自己填写 `imageStyle`（画风）和每个分镜的 `visual`、`prompt`。
 - **不用生图 API**：把 `prompts.md` 里的提示词复制到[即梦](https://jimeng.jianying.com/)、[豆包](https://www.doubao.com/)等网页工具，出 9:16 竖图，按分镜编号命名（`S01.jpg`……）放进 `public/episodes/002/images/`，再运行 `npm run voice -- 002`。
@@ -150,16 +150,19 @@ npm run series -- 中国历史 --add 004 --only 李世民（秦王）  # 只存�
 ```powershell
 npm run dev                                          # 预览：左侧选集数，按空格播放；改了文件刷新浏览器即可
 npm run dev -- --port=3001                           # 默认端口被占用时换一个
-npm run render -- ep001                              # 导出到 out/001.mp4
-npm run render -- ep001 out/001-v2.mp4               # 指定文件名
-npm run render -- ep001 --frames=0-899               # 只导出前 30 秒，快速检查
-npm run render -- ep001 --scale=0.5                  # 半分辨率，适合发样片
+npm run render -- 001                                # 导出到 out/001.mp4（写成 ep001 也可以）
+npm run render -- 001 --cover                        # 导出视频，再用同一份打包生成封面 out/001-cover.jpg
+npm run render -- 001 out/001-v2.mp4                 # 指定文件名
+npm run render -- 001 --frames=0-899                 # 只导出前 30 秒，快速检查
+npm run render -- 001 --scale=0.5                    # 半分辨率，适合发样片
 npm run cover -- 001                                 # 生成封面 out/001-cover.jpg：第一个画面 + 黑底白字标题（样式在 src/Cover.tsx）
 npm run cover -- 001 --output out/001-cover.png      # 指定文件名，可以是 .jpg 或 .png
-npx remotion still ep001 out/frame.png --frame=60    # 导出第 2 秒的画面
+npm run still -- 001 out/frame.png --frame=60        # 导出第 2 秒的画面
 uvx --from edge-tts edge-tts --list-voices | Select-String zh-CN   # 查看中文音色
 npm run lint                                         # 改过 src/ 之后检查视频模板代码
 ```
+
+render、still 的集数要写在最前面，后面的参数原样交给 Remotion（见 [remotion render](https://www.remotion.dev/docs/cli/render) 的参数说明）。它们先单独打包视频模板，再只放进这一集用到的配音和图片（同一个磁盘上用硬链接，不占空间），用完就删，集数再多导出也不会变慢。不要直接运行 `npx remotion render`：它会把整个 public 文件夹（所有集的图片和配音）复制一份，设置了数据目录时还找不到素材。
 
 ## 修改视频内容
 
@@ -191,7 +194,7 @@ npm run lint                                         # 改过 src/ 之后检查�
 
 ## 常见问题
 
-**一键生成后有几个画面重复？** 那几张图没生成出来（通常是审核没过），暂时用了相邻画面。改好它们的 `prompt` 后运行 `npm run images -- 002 --only 编号`，再运行 `npm run render -- ep002`。
+**一键生成后有几个画面重复？** 那几张图没生成出来（通常是审核没过），暂时用了相邻画面。改好它们的 `prompt` 后运行 `npm run images -- 002 --only 编号`，再运行 `npm run render -- 002 --cover`。
 
 **以前写的分镜，人物前后不一致？** 角色表是新写分镜时才有的。用 `npm run storyboard -- 002 --force` 重写分镜，再用 `npm run images -- 002 --force` 全部重画（分镜编号会重排，会重新收费）。只想换画风的话，用 `--style`。
 
@@ -199,4 +202,4 @@ npm run lint                                         # 改过 src/ 之后检查�
 
 **换音色？** 新写分镜时加 `--voice`，已有分镜改 storyboard.json 的 `voice`。
 
-**独立显卡能加快导出吗？** 基本不能：分镜、配音、出图都在云端，只有导出在本机，主要靠 CPU。有 NVIDIA 显卡（驱动 525 以上）时，`npm run render -- ep002 --hardware-acceleration=if-possible --video-bitrate=10M` 最多快四分之一左右；没有 NVIDIA 显卡不要加，会导出失败。
+**独立显卡能加快导出吗？** 基本不能：分镜、配音、出图都在云端，只有导出在本机，主要靠 CPU。有 NVIDIA 显卡（驱动 525 以上）时，`npm run render -- 002 --hardware-acceleration=if-possible --video-bitrate=10M` 最多快四分之一左右；没有 NVIDIA 显卡不要加，会导出失败。

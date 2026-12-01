@@ -9,10 +9,11 @@
 等价于：
     uv run scripts/build_episode.py 001
 
-- 第一次运行且 public/episodes/001/storyboard.json 不存在时，会读取根目录下以 "001" 开头的
+- 第一次运行且 public/episodes/001/storyboard.json 不存在时，会读取 texts/ 里以 "001" 开头的
   .md 文案：先逐句配音，再按配音时长自动分组，生成一份分镜草稿。
 - 之后以 storyboard.json 为准：改台词、改分镜分组、写出图提示词都改这个文件，再重新运行本命令。
 - 配音按句缓存在 .cache/tts，只有改动过的句子才会重新合成。
+- .env 里设置了 DATA_DIR 时，texts/、public/episodes/、public/series/、out/ 都在那个文件夹里。
 """
 from __future__ import annotations
 
@@ -33,10 +34,26 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import edge_tts
+from envfile import read_env
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPTS_DIR = ROOT / "texts"
-EPISODES_DIR = ROOT / "public" / "episodes"
+
+
+def data_dir() -> Path:
+    """放文案、各集素材、系列角色库和成片的文件夹：.env 里的 DATA_DIR（系统环境变量里有值时优先），
+    没设置就是项目文件夹。里面的结构和项目文件夹一样：texts/、public/episodes/、public/series/、out/。"""
+    value = (os.environ.get("DATA_DIR") or "").strip() or read_env(ROOT).get("DATA_DIR", "")
+    if not value:
+        return ROOT
+    return Path(os.path.abspath(ROOT / os.path.expandvars(os.path.expanduser(value))))
+
+
+DATA_DIR = data_dir()
+SCRIPTS_DIR = DATA_DIR / "texts"
+# timeline.json 里的图片、配音路径（episodes/<集数>/…）都相对这个文件夹，它也是 Remotion 预览时的 public 文件夹
+ASSET_DIR = DATA_DIR / "public"
+EPISODES_DIR = ASSET_DIR / "episodes"
+OUT_DIR = DATA_DIR / "out"
 CACHE_DIR = ROOT / ".cache" / "tts"
 NARRATION_CACHE = ROOT / ".cache" / "narration"  # 每集的 narration.wav 是按哪些台词和停顿拼出来的
 REGISTRY = ROOT / "src" / "episodes.json"
@@ -188,7 +205,7 @@ def find_script(episode: str, explicit: str | None) -> Path | None:
 
 
 def missing_script(episode: str) -> str:
-    return (f"没找到第 {episode} 集的文案：请把文案放进 {SCRIPTS_DIR.name}/ 文件夹，"
+    return (f"没找到第 {episode} 集的文案：请把文案放进 {rel(SCRIPTS_DIR)}/ 文件夹，"
             f"文件名以 {episode} 开头（如 {episode}.标题.md），或用 --script 指定")
 
 
@@ -667,6 +684,45 @@ def write_json(path: Path, data) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def read_registry() -> list[dict]:
+    try:
+        reg = json.loads(REGISTRY.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [e for e in reg if isinstance(e, dict) and isinstance(e.get("id"), str)] if isinstance(reg, list) else []
+
+
+def write_registry(reg: list[dict]) -> None:
+    reg = sorted(reg, key=lambda e: e["id"])
+    if reg == read_registry():
+        return  # 没变就不写，免得开着的预览无故刷新
+    REGISTRY.parent.mkdir(parents=True, exist_ok=True)
+    tmp = REGISTRY.with_name(".episodes.json.tmp")
+    write_json(tmp, reg)
+    tmp.replace(REGISTRY)
+
+
+def register(episode: str, title: str) -> None:
+    """把这一集登记到 src/episodes.json，Remotion 里才有 ep<集数>（视频）和 ep<集数>-cover（封面）。"""
+    write_registry([e for e in read_registry() if e["id"] != episode] + [{"id": episode, "title": title}])
+
+
+def sync_registry() -> None:
+    """按数据目录里各集的 timeline.json 重新登记：换了数据目录后，预览里列出的就是这个目录里的集。"""
+    titles = {e["id"]: e.get("title", "") for e in read_registry()}
+    reg = []
+    if EPISODES_DIR.is_dir():
+        for d in EPISODES_DIR.iterdir():
+            timeline = d / "timeline.json"
+            if not re.fullmatch(r"[A-Za-z0-9-]+", d.name) or not timeline.is_file():
+                continue
+            title = titles.get(d.name)
+            if title is None:
+                title = str(read_json(timeline).get("title") or "")
+            reg.append({"id": d.name, "title": title})
+    write_registry(reg)
+
+
 def read_json(path: Path) -> dict:
     """读生成记录这类辅助文件：没有或者读不出来时当作空的。"""
     try:
@@ -981,9 +1037,14 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
     bgm = None
     if sb.get("bgm") and sb["bgm"].get("file"):
         f = sb["bgm"]["file"]
-        for cand in (ep_dir / f, ROOT / "public" / f):
-            if cand.exists():
-                bgm = {"src": rel(cand).removeprefix("public/"), "volume": float(sb["bgm"].get("volume", 0.08))}
+        for cand in (ep_dir / f, ASSET_DIR / f):
+            if cand.is_file():
+                try:
+                    src = Path(os.path.abspath(cand)).relative_to(os.path.abspath(ASSET_DIR)).as_posix()
+                except ValueError:
+                    print(f"注意：背景音乐 {f} 要放在这一集的文件夹里，本次不加 BGM")
+                    break
+                bgm = {"src": src, "volume": float(sb["bgm"].get("volume", 0.08))}
                 break
         else:
             print(f"注意：没找到背景音乐 {f}，本次不加 BGM")
@@ -1027,7 +1088,7 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
     warnings: list[str] = []
     for sc in have:
         img = find_image(ep_dir, episode, sc["id"])
-        size = probe_size(ROOT / "public" / img) if img else None
+        size = probe_size(ASSET_DIR / img) if img else None
         if size:
             ratio = (size[0] / size[1]) / (width / height)
             if abs(ratio - 1) > 0.15:
@@ -1043,14 +1104,14 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
         "> 本文件由 `npm run voice -- " + episode + "` 自动生成，修改提示词请改 storyboard.json。",
         "",
         f"- 进度：需要 {len(need)} 张图，已有 {len(have)} 张，还差 {len(need) - len(have)} 张",
-        *([f"- 系列：{sb['series']}（角色库在 `public/series/{sb['series']}/`，外貌设定和画风都和库里一样的角色，"
+        *([f"- 系列：{sb['series']}（角色库在 `{rel(ASSET_DIR / 'series' / sb['series'])}/`，外貌设定和画风都和库里一样的角色，"
            "出图时直接用库里的定妆图）"] if sb.get("series") else []),
         f"- 画面比例：{aspect}（建议 {width}×{height} 或更高分辨率）",
         f"- 统一画风（已拼在每条提示词末尾）：{style}" if style.strip() else
         f"- 统一画风：还没有（imageStyle 是空的），运行 `npm run storyboard -- {episode} --style` 让大模型按内容推荐，或者自己填写",
         f"- 负面提示词（工具有「不希望出现」一栏时填写）：{negative}",
         f"- 自动出图：配置好 .env 后运行 `npm run images -- {episode}`，图片会自动命名并放进 images 文件夹",
-        f"- 手动出图：按分镜编号命名（如 S01.png），放进 `public/episodes/{episode}/images/`，再重新运行 `npm run voice -- {episode}`",
+        f"- 手动出图：按分镜编号命名（如 S01.png），放进 `{rel(ep_dir / 'images')}/`，再重新运行 `npm run voice -- {episode}`",
         "- 建议先出 3–5 张试画风，满意后再批量出；图里不要有文字，字幕和标题由视频程序叠加",
         "",
     ]
@@ -1058,7 +1119,7 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
         md += [
             "## 角色表",
             "",
-            (f"自动出图时，会先给每个角色画一张定妆图，放在 `public/episodes/{episode}/images/{CAST_DIR}/`；"
+            (f"自动出图时，会先给每个角色画一张定妆图，放在 `{rel(cast_dir)}/`；"
              "之后有这个角色的画面，都会把定妆图作为参考图，让人物前后长得一样。"
              "手动出图时，如果工具支持上传参考图（垫图），把对应的定妆图一起传上去。"),
             "",
@@ -1093,10 +1154,7 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
     (ep_dir / "images").mkdir(exist_ok=True)
 
     # ---- 注册到 Remotion
-    REGISTRY.parent.mkdir(parents=True, exist_ok=True)
-    reg = json.loads(REGISTRY.read_text(encoding="utf-8")) if REGISTRY.exists() else []
-    reg = [e for e in reg if e.get("id") != episode] + [{"id": episode, "title": sb.get("title", "")}]
-    write_json(REGISTRY, sorted(reg, key=lambda e: e["id"]))
+    register(episode, sb.get("title", ""))
 
     # ---- 汇总
     if verbose:
@@ -1130,7 +1188,7 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
         print(f"已生成：{rel(ep_dir / 'narration.wav')}、timeline.json、captions.srt、prompts.md")
         if len(have) < len(need):
             print(f"出图：按 prompts.md 手动出图，或配置 .env 后运行 npm run images -- {episode}")
-        print("下一步：npm run dev 预览；满意后 npm run render -- ep" + episode)
+        print(f"下一步：npm run dev 预览；满意后 npm run render -- {episode} --cover 导出视频和封面")
     if stale_images:
         warn_stale_images(episode, stale_images)
     have_ids = {sc["id"] for sc in have}

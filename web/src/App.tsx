@@ -1,10 +1,10 @@
-import { BookUser, Check, Menu, Play, Plus, Settings, X } from "lucide-react";
+import { BookUser, Check, ChevronRight, Menu, Play, Plus, Settings, X } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
-import type { EpisodeList, Ready } from "./api";
-import { formatDuration, request } from "./api";
-import { Alert, Button, buttonClass, Card, Page, PageHeader } from "./components/ui";
+import type { EpisodeList, EpisodeSummary, Ready } from "./api";
+import { formatDuration, isActive, request } from "./api";
+import { Alert, Button, buttonClass, Card, Checkbox, Input, Page, PageHeader } from "./components/ui";
 import { EpisodePage } from "./EpisodePage";
-import { navigate, useInterval, useRoute } from "./hooks";
+import { navigate, usePageRefresh, useRoute, useStoredState } from "./hooks";
 import { cn } from "./lib/cn";
 import { NewEpisodePage } from "./NewEpisodePage";
 import { SeriesPage } from "./SeriesPage";
@@ -20,6 +20,105 @@ const navItem = (active: boolean) =>
   );
 
 const navId = "min-w-10 flex-none rounded-sm border-2 border-ink bg-white px-1 text-center font-mono text-caption font-bold";
+
+// 视频多于这么多个时，侧栏显示搜索框和「隐藏已完成的」
+const FILTER_MIN = 8;
+
+/** 按系列分组：系列按第一集的编号排，不属于系列的（name 为空）放在最后 */
+const groupBySeries = (episodes: EpisodeSummary[]) => {
+  const groups = new Map<string, EpisodeSummary[]>();
+  for (const ep of episodes) {
+    groups.set(ep.series, [...(groups.get(ep.series) ?? []), ep]);
+  }
+  return [...groups.entries()]
+    .map(([name, items]) => ({ name, items }))
+    .sort((a, b) => Number(a.name === "") - Number(b.name === ""));
+};
+
+const matches = (ep: EpisodeSummary, query: string) => {
+  const q = query.trim().toLowerCase();
+  return !q || [ep.id, ep.title, ep.subtitle, ep.series].some((s) => s.toLowerCase().includes(q));
+};
+
+const EpisodeNav: React.FC<{ episodes: EpisodeSummary[]; activeId: string | null }> = ({ episodes, activeId }) => {
+  const [query, setQuery] = useState("");
+  const [hideDone, setHideDone] = useStoredState("nav.hideDone", false);
+  const [collapsed, setCollapsed] = useStoredState<string[]>("nav.collapsed", []);
+  const filtering = episodes.length > FILTER_MIN;
+  const shown = filtering
+    ? episodes.filter((ep) => matches(ep, query) && !(hideDone && ep.stage === "done" && !isActive(ep.job)))
+    : episodes;
+  const groups = groupBySeries(shown);
+  const grouped = groups.some((g) => g.name !== "");
+  const searching = filtering && query.trim() !== "";
+
+  return (
+    <>
+      {filtering ? (
+        <div className="flex flex-col gap-2" data-keep-menu>
+          <Input
+            type="search"
+            aria-label="搜索视频"
+            placeholder="搜索标题、集数、系列"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <Checkbox checked={hideDone} onChange={setHideDone} className="px-1 text-label">
+            隐藏已完成的
+          </Checkbox>
+        </div>
+      ) : null}
+      <nav aria-label="我的视频" className="-mx-1 flex flex-1 flex-col gap-2.5 overflow-y-auto px-1 pt-1 pr-2 pb-2">
+        {episodes.length ? (
+          <div className="flex items-baseline justify-between px-2 pb-1 text-xs font-extrabold tracking-wider text-muted">
+            我的视频
+            {shown.length !== episodes.length ? (
+              <span className="font-mono font-semibold">
+                {shown.length}/{episodes.length}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+        {groups.map((g) => {
+          // 搜索时展开所有分组，免得找到的视频藏在收起的分组里
+          const open = !grouped || searching || !collapsed.includes(g.name);
+          return (
+            <div key={g.name} className="flex flex-col gap-2.5">
+              {grouped ? (
+                <button
+                  type="button"
+                  data-keep-menu
+                  aria-expanded={open}
+                  onClick={() => setCollapsed(open ? [...collapsed, g.name] : collapsed.filter((n) => n !== g.name))}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-sm px-1 text-left text-xs font-extrabold text-muted outline-hidden hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+                >
+                  <ChevronRight
+                    className={cn("size-3.5 flex-none transition-transform duration-150", open && "rotate-90")}
+                    strokeWidth={3}
+                  />
+                  <span className="min-w-0 truncate">{g.name || "未归入系列"}</span>
+                  <span className="ml-auto font-mono font-semibold">{g.items.length}</span>
+                </button>
+              ) : null}
+              {open
+                ? g.items.map((ep) => (
+                    <a key={ep.id} href={`#/ep/${ep.id}`} className={navItem(ep.id === activeId)}>
+                      <span className={navId}>{ep.id}</span>
+                      <span className="flex min-w-0 flex-col items-start gap-1">
+                        <span className="max-w-full truncate font-semibold">{ep.title}</span>
+                        <StageBadge episode={ep} />
+                      </span>
+                    </a>
+                  ))
+                : null}
+            </div>
+          );
+        })}
+        {episodes.length && !shown.length ? <p className="px-2 text-label text-muted">没有符合条件的视频</p> : null}
+      </nav>
+    </>
+  );
+};
 
 export const App: React.FC = () => {
   const route = useRoute();
@@ -37,7 +136,8 @@ export const App: React.FC = () => {
       .catch(() => setOffline(true));
   }, []);
   useEffect(refresh, [refresh, route]);
-  useInterval(refresh, 4000);
+  // 有任务在运行时才定时刷新（页面在后台时不刷新），回到这一页时刷新一次
+  usePageRefresh(refresh, list?.episodes.some((ep) => isActive(ep.job)) ? 4000 : null);
 
   const ready = list?.ready ?? null;
   const setupMissing = ready !== null && (!ready.llm || !ready.image);
@@ -74,7 +174,9 @@ export const App: React.FC = () => {
           id="site-menu"
           className={cn("flex min-h-0 flex-1 flex-col gap-4", !menuOpen && "max-md:hidden")}
           onClick={(e) => {
-            if ((e.target as HTMLElement).closest("a, button")) {
+            const target = e.target as HTMLElement;
+            // 点了链接或按钮就收起菜单；搜索、筛选、展开分组时不收
+            if (target.closest("a, button") && !target.closest("[data-keep-menu]")) {
               setMenuOpen(false);
             }
           }}
@@ -83,20 +185,7 @@ export const App: React.FC = () => {
             <Plus strokeWidth={3} />
             新建视频
           </Button>
-          <nav className="-mx-1 flex flex-1 flex-col gap-2.5 overflow-y-auto px-1 pt-1 pr-2 pb-2">
-            {list?.episodes.length ? (
-              <div className="px-2 pb-1 text-xs font-extrabold tracking-wider text-muted">我的视频</div>
-            ) : null}
-            {list?.episodes.map((ep) => (
-              <a key={ep.id} href={`#/ep/${ep.id}`} className={navItem(route.page === "episode" && route.id === ep.id)}>
-                <span className={navId}>{ep.id}</span>
-                <span className="flex min-w-0 flex-col items-start gap-1">
-                  <span className="max-w-full truncate font-semibold">{ep.title}</span>
-                  <StageBadge episode={ep} />
-                </span>
-              </a>
-            ))}
-          </nav>
+          <EpisodeNav episodes={list?.episodes ?? []} activeId={route.page === "episode" ? route.id : null} />
           <div className="flex flex-col gap-2.5 border-t-2 border-ink pt-3">
             <a href="#/series" className={navItem(route.page === "series")}>
               <span className="flex w-10 flex-none justify-center">

@@ -62,6 +62,8 @@ export type EpisodeSummary = {
   id: string;
   title: string;
   subtitle: string;
+  /** 所属系列，不属于系列时是空字符串 */
+  series: string;
   stage: Stage;
   hasScript: boolean;
   hasStoryboard: boolean;
@@ -126,6 +128,8 @@ export type Settings = {
   values: Record<string, SettingValue>;
   models: { bailian: ModelInfo[]; ark: ModelInfo[] };
   ready: Ready;
+  /** 数据目录。custom：在 .env 里设置了 DATA_DIR；pending：.env 里改过、重启后才生效的新位置 */
+  dataDir: { path: string; custom: boolean; pending: string | null };
 };
 
 export type Estimate = {

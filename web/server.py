@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import bisect
 import contextlib
 import filecmp
 import io
@@ -53,8 +54,7 @@ from api_common import ApiError, LLMError, chat, chat_endpoint  # noqa: E402
 from envfile import read_env  # noqa: E402
 
 DIST_DIR = ROOT / "web" / "dist"
-PUBLIC_DIR = ROOT / "public"
-OUT_DIR = ROOT / "out"
+OUT_DIR = be.OUT_DIR
 ENV_FILE = ROOT / ".env"
 ENV_EXAMPLE = ROOT / ".env.example"
 REMOTION_CLI = ROOT / "node_modules" / "@remotion" / "cli" / "remotion-cli.js"
@@ -202,7 +202,11 @@ def get_settings() -> dict:
     for provider, (var, choices) in MODEL_CHOICES.items():
         current = [settings[var]] if settings.get(var) else []
         models[provider] = [model_info(m) for m in dict.fromkeys([*choices, *current])]
-    return {"values": values, "models": models, "ready": readiness(settings)}
+    # 数据目录在启动时就定下了；.env 里的 DATA_DIR 改了以后要重启才生效
+    configured = be.data_dir()
+    data_dir = {"path": str(be.DATA_DIR), "custom": be.DATA_DIR != ROOT,
+                "pending": str(configured) if configured != be.DATA_DIR else None}
+    return {"values": values, "models": models, "ready": readiness(settings), "dataDir": data_dir}
 
 
 def env_line(key: str, value: str) -> str:
@@ -308,15 +312,49 @@ def episode_dir(ep: str) -> Path:
     return be.EPISODES_DIR / ep
 
 
+def file_stats(folder: Path) -> dict[str, tuple[int, int]]:
+    """文件夹里每个文件的 (修改时间, 大小)。Windows 上列文件夹时顺带就读到了，不用逐个文件去查。"""
+    stats: dict[str, tuple[int, int]] = {}
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_file():
+                        st = entry.stat()
+                        stats[entry.name] = (st.st_mtime_ns, st.st_size)
+                except OSError:  # 列出来以后被删掉了
+                    continue
+    except OSError:  # 文件夹不存在
+        pass
+    return stats
+
+
+class Scripts:
+    """texts/（和旧位置项目根目录）里的文案。列一次文件夹就能查所有集，不用每一集都扫一遍。"""
+
+    def __init__(self) -> None:
+        self.folders: list[tuple[Path, list[tuple[str, str]]]] = []
+        for folder in (be.SCRIPTS_DIR, ROOT):
+            names = [(os.path.normcase(name), name) for name in file_stats(folder)]
+            self.folders.append((folder, sorted(n for n in names if n[0].endswith(".md"))))
+
+    def ids(self) -> set[str]:
+        """以数字开头的文案的集数。"""
+        return {m.group(0) for _, names in self.folders for _, name in names if (m := re.match(r"\d+", name))}
+
+    def find(self, ep: str) -> Path | None:
+        """和 be.find_script 一样：先找 texts/，文件名以集数开头的 .md 里按名字排第一个的。"""
+        key = os.path.normcase(ep)
+        for folder, names in self.folders:
+            i = bisect.bisect_left(names, (key,))
+            if i < len(names) and names[i][0].startswith(key):
+                return folder / names[i][1]
+        return None
+
+
 def episode_ids() -> list[str]:
     """texts/（和旧位置项目根目录）里以数字开头的文案，加上已经有分镜的集。"""
-    ids: set[str] = set()
-    for folder in (be.SCRIPTS_DIR, ROOT):
-        if folder.is_dir():
-            for p in folder.glob("*.md"):
-                m = re.match(r"\d+", p.stem)
-                if m and p.is_file():
-                    ids.add(m.group(0))
+    ids = Scripts().ids()
     if be.EPISODES_DIR.is_dir():
         for d in be.EPISODES_DIR.iterdir():
             if EP_RE.fullmatch(d.name) and (d / "storyboard.json").is_file():
@@ -336,7 +374,7 @@ def next_episode_id() -> str:
 
 
 def check_episode(ep: str) -> None:
-    if not EP_RE.fullmatch(ep) or ep not in episode_ids():
+    if not EP_RE.fullmatch(ep) or not ((episode_dir(ep) / "storyboard.json").is_file() or ep in Scripts().ids()):
         raise HttpError(404, f"找不到第 {ep} 集")
 
 
@@ -347,9 +385,9 @@ def load_storyboard(ep: str) -> tuple[dict | None, str]:
     try:
         sb = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as err:
-        return None, f"storyboard.json 格式有误：{err}"
+        return None, f"{be.rel(path)} 格式有误：{err}"
     if not isinstance(sb, dict) or not isinstance(sb.get("scenes"), list):
-        return None, "storyboard.json 里没有 scenes"
+        return None, f"{be.rel(path)} 里没有 scenes"
     return sb, ""
 
 
@@ -360,34 +398,26 @@ def image_scenes(sb: dict) -> list[dict]:
 def public_url(rel: str) -> str:
     """public/ 里的文件的网址，带上修改时间作版本号：文件改了网址就变，浏览器不会用旧的缓存。"""
     try:
-        version = (PUBLIC_DIR / rel).stat().st_mtime_ns
+        version = (be.ASSET_DIR / rel).stat().st_mtime_ns
     except OSError:
         version = 0
     return f"/{quote(rel)}?v={version}"
 
 
-def mtime(path: Path) -> float:
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return 0.0
-
-
-def out_file(name: str) -> dict | None:
-    path = OUT_DIR / name
-    if not path.is_file():
+def out_file(name: str, outs: dict[str, tuple[int, int]]) -> dict | None:
+    if name not in outs:
         return None
-    st = path.stat()
-    return {"name": name, "url": f"/out/{quote(name)}?v={st.st_mtime_ns}", "size": st.st_size, "mtime": st.st_mtime}
+    mtime_ns, size = outs[name]
+    return {"name": name, "url": f"/out/{quote(name)}?v={mtime_ns}", "size": size, "mtime": mtime_ns / 1e9}
 
 
-def summary(ep: str) -> dict:
+def read_summary(ep: str, script: Path | None, files: dict, images: dict, outs: dict) -> dict:
     ep_dir = episode_dir(ep)
-    script = be.find_script(ep, None)
     title, subtitle = be.titles_from_filename(script) if script else (f"第 {ep} 集", "")
     sb, error = load_storyboard(ep)
     need = have = 0
     draft = has_style = False
+    series = ""
     if sb:
         title, subtitle = str(sb.get("title") or title), str(sb.get("subtitle") or "")
         todo = [sc for sc in image_scenes(sb) if not sc.get("reuse")]
@@ -395,17 +425,16 @@ def summary(ep: str) -> dict:
         have = sum(1 for sc in todo if be.find_image(ep_dir, ep, str(sc["id"])))
         draft = not any(str(sc.get("prompt") or "").strip() for sc in todo)
         has_style = bool(str(sb.get("imageStyle") or "").strip())
+        series = str(sb.get("series") or "").strip()
     duration = None
     with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
         duration = float(json.loads((ep_dir / "timeline.json").read_text(encoding="utf-8"))["duration"])
-    video, cover = out_file(f"{ep}.mp4"), out_file(f"{ep}-cover.jpg")
+    video, cover = out_file(f"{ep}.mp4", outs), out_file(f"{ep}-cover.jpg", outs)
     if video:
         # 成片之后又改过分镜、配音或图片，就不是最新的了
-        images = ep_dir / "images"
-        changed = [mtime(ep_dir / "storyboard.json"), mtime(ep_dir / "narration.wav")]
-        if images.is_dir():
-            changed += [mtime(p) for p in images.iterdir() if p.suffix.lower() in be.IMAGE_EXTS]
-        video["stale"] = max(changed) > video["mtime"]
+        changed = [files[n][0] for n in ("storyboard.json", "narration.wav") if n in files]
+        changed += [st[0] for name, st in images.items() if Path(name).suffix.lower() in be.IMAGE_EXTS]
+        video["stale"] = max(changed, default=0) > outs[video["name"]][0]
     if not sb:
         stage = "script"
     elif draft:
@@ -416,13 +445,59 @@ def summary(ep: str) -> dict:
         stage = "ready"
     else:
         stage = "done"
-    job = jobs.latest(ep)
     return {
-        "id": ep, "title": title, "subtitle": subtitle, "stage": stage, "hasScript": bool(script),
+        "id": ep, "title": title, "subtitle": subtitle, "series": series, "stage": stage, "hasScript": bool(script),
         "hasStoryboard": bool(sb), "storyboardError": error, "draft": draft, "hasStyle": has_style,
         "imageCount": {"need": need, "have": have}, "duration": duration, "video": video, "cover": cover,
-        "job": jobs.public(job) if job else None,
     }
+
+
+# 各集的状态，按相关文件的修改时间和大小缓存：文件没变就不用重新读分镜、时间线，几百集也能很快列出来
+SUMMARY_LOCK = threading.Lock()
+summary_cache: dict[str, tuple[tuple, dict]] = {}
+
+
+def summary(ep: str, scripts: Scripts | None = None, outs: dict | None = None, files: dict | None = None) -> dict:
+    """一集的标题、进度和成片情况。列出所有集时由调用的地方传入已经列好的文件夹内容。"""
+    scripts = scripts or Scripts()
+    outs = file_stats(OUT_DIR) if outs is None else outs
+    ep_dir = episode_dir(ep)
+    files = file_stats(ep_dir) if files is None else files
+    images = file_stats(ep_dir / "images")
+    script = scripts.find(ep)
+    key = (script, files.get("storyboard.json"), files.get("timeline.json"), files.get("narration.wav"),
+           tuple(sorted(images.items())), outs.get(f"{ep}.mp4"), outs.get(f"{ep}-cover.jpg"))
+    with SUMMARY_LOCK:
+        cached = summary_cache.get(ep)
+    if cached and cached[0] == key:
+        data = cached[1]
+    else:
+        data = read_summary(ep, script, files, images, outs)
+        with SUMMARY_LOCK:
+            summary_cache[ep] = (key, data)
+    job = jobs.latest(ep)
+    return {**data, "job": jobs.public(job) if job else None}
+
+
+def episode_summaries() -> list[dict]:
+    """所有集的状态。texts/、out/ 和各集文件夹都只列一遍。"""
+    scripts = Scripts()
+    outs = file_stats(OUT_DIR)
+    ids = scripts.ids()
+    listed: dict[str, dict] = {}
+    try:
+        with os.scandir(be.EPISODES_DIR) as entries:
+            for d in entries:
+                if EP_RE.fullmatch(d.name) and d.is_dir():
+                    listed[d.name] = file_stats(Path(d.path))
+                    if "storyboard.json" in listed[d.name]:
+                        ids.add(d.name)
+    except OSError:  # 还没有任何一集
+        pass
+    with SUMMARY_LOCK:
+        for ep in set(summary_cache) - ids:
+            del summary_cache[ep]
+    return [summary(ep, scripts, outs, listed.get(ep, {})) for ep in sorted(ids)]
 
 
 def detail(ep: str) -> dict:
@@ -549,7 +624,7 @@ def series_name(value) -> str:
 
 def file_url(path: Path) -> str:
     """public/ 里一个文件的网址。"""
-    return public_url(path.relative_to(PUBLIC_DIR).as_posix())
+    return public_url(path.relative_to(be.ASSET_DIR).as_posix())
 
 
 def episode_series(sb: dict, ep_dir: Path) -> dict | None:
@@ -595,11 +670,9 @@ def series_view(series: sr.Series, episodes: list[dict]) -> dict:
 def list_series() -> dict:
     """所有系列和它们的角色库，以及每个系列有哪些集（按各集分镜里的 series）。"""
     members: dict[str, list[dict]] = {}
-    for ep in episode_ids():
-        sb, _ = load_storyboard(ep)
-        name = str(sb.get("series") or "").strip() if sb else ""
-        if name:
-            members.setdefault(name, []).append({"id": ep, "title": str(sb.get("title") or f"第 {ep} 集")})
+    for ep in episode_summaries():
+        if ep["series"]:
+            members.setdefault(ep["series"], []).append({"id": ep["id"], "title": ep["title"]})
     out = []
     for name in sr.all_names():
         try:
@@ -711,6 +784,8 @@ class Job:
 def child_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
     env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", NO_COLOR="1", FORCE_COLOR="0")
+    # 脚本和网页用同一个数据目录：运行中改了 .env 里的 DATA_DIR，也要等网页重启后一起换
+    env["DATA_DIR"] = str(be.DATA_DIR)
     return env
 
 
@@ -1003,15 +1078,13 @@ def start_job(ep: str, body: dict) -> dict:
     elif kind in ("render", "make"):
         if not NODE or not REMOTION_CLI.exists():
             raise HttpError(400, "没有找到 Node.js 或项目依赖，请先在项目文件夹里运行 npm install")
-        OUT_DIR.mkdir(exist_ok=True)
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
         if kind == "render":
             need_storyboard()
             if not summary(ep)["imageCount"]["have"]:
                 raise HttpError(400, "一张图片都还没有，先出图再导出")
-            steps = [py("build_episode.py", ep, "--fill-missing"),
-                     (f"npx remotion render ep{ep} out/{ep}.mp4",
-                      [NODE, str(REMOTION_CLI), "render", f"ep{ep}", f"out/{ep}.mp4"]),
-                     py("make_cover.py", ep)]
+            # 视频和封面在同一个命令里导出，共用一份打包
+            steps = [py("build_episode.py", ep, "--fill-missing"), py("render.py", ep, "--cover")]
             title = "导出视频和封面"
         else:
             args = ["--max-cost", f"{float_option(opts.get('maxCost', 20), 0, 10000, '费用上限'):g}"]
@@ -1088,7 +1161,7 @@ def api_voice_sample(req: Request) -> Binary:
 
 @route("GET", r"/api/episodes")
 def api_episodes(req: Request) -> dict:
-    return {"episodes": [summary(ep) for ep in episode_ids()], "ready": readiness(effective_settings())}
+    return {"episodes": episode_summaries(), "ready": readiness(effective_settings())}
 
 
 CREATE_LOCK = threading.Lock()
@@ -1402,7 +1475,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/out/"):
             file = safe_file(OUT_DIR, path[5:])
         else:
-            file = safe_file(DIST_DIR, path) or safe_file(PUBLIC_DIR, path)
+            file = safe_file(DIST_DIR, path) or safe_file(be.ASSET_DIR, path)
         if file is None:
             raise HttpError(404, "找不到这个文件")
         # 带版本号的网址和构建出的文件（文件名里有哈希）内容不会变，其余每次都向服务器确认
@@ -1486,6 +1559,8 @@ def main() -> None:
         print("注意：没有找到 Node.js 或项目依赖，没法导出视频（先在项目文件夹里运行 npm install）")
     if not (DIST_DIR / "index.html").is_file():
         print("注意：网页还没有构建，请用 npm run web 启动（会先构建网页）")
+    if be.DATA_DIR != ROOT:
+        print(f"数据目录：{be.DATA_DIR}" + ("" if be.DATA_DIR.is_dir() else "（还不存在，新建视频时会自动创建）"))
     Server.local_only = args.host in LOCAL_HOSTS
     try:
         server = Server((args.host, args.port), Handler)

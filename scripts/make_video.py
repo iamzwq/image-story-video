@@ -27,12 +27,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_episode as be  # noqa: E402
 import gen_images as gi  # noqa: E402
 import gen_storyboard as gs  # noqa: E402
-import make_cover as mc  # noqa: E402
+import render as rd  # noqa: E402
 import series as sr  # noqa: E402
 from api_common import llm_settings, missing_llm_vars  # noqa: E402
 from envfile import load_env  # noqa: E402
 
-REMOTION_CLI = mc.REMOTION_CLI
+REMOTION_CLI = rd.REMOTION_CLI
 
 
 def stage(n: int, title: str) -> None:
@@ -117,7 +117,7 @@ def main() -> None:
     started = time.time()
     episode = args.episode
     sb_path = be.EPISODES_DIR / episode / "storyboard.json"
-    output = Path(args.output).resolve() if args.output else be.ROOT / "out" / f"{episode}.mp4"
+    output = Path(args.output).resolve() if args.output else be.OUT_DIR / f"{episode}.mp4"
 
     # ---- 预检：在花钱之前，把能检查的都检查一遍
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
@@ -169,14 +169,14 @@ def main() -> None:
     if info["need"] and not info["have"]:
         be.die("一张图片都没有生成成功，已停止，没有导出视频。请检查上面的出图报错")
     output.parent.mkdir(parents=True, exist_ok=True)
-    print(f"正在导出 {be.rel(output)}（7 分钟的视频大约需要 5 分钟）…", flush=True)
-    result = subprocess.run([node, str(REMOTION_CLI), "render", f"ep{episode}", str(output)], cwd=be.ROOT)
-    if result.returncode != 0 or not output.exists():
-        be.die("导出视频失败，请查看上面的报错信息")
     cover = output.with_name(f"{output.stem}-cover.jpg")
-    if not mc.render_cover(episode, cover, node):
-        print(f"注意：封面生成失败（视频不受影响），可以稍后运行 npm run cover -- {episode} 重试")
-        cover = None
+    with rd.Bundle(episode, node) as bundle:  # 视频和封面共用一份打包
+        print(f"正在导出 {be.rel(output)}（7 分钟的视频大约需要 5 分钟）…", flush=True)
+        if not bundle.render(output):
+            be.die("导出视频失败，请查看上面的报错信息")
+        if not bundle.cover(cover):
+            print(f"注意：封面生成失败（视频不受影响），可以稍后运行 npm run cover -- {episode} 重试")
+            cover = None
 
     minutes = (time.time() - started) / 60
     duration = file_duration(output)
@@ -196,7 +196,7 @@ def main() -> None:
         ids = ",".join(info["filled"])
         no_refs = " --no-refs" if args.no_refs else ""
         print(f"注意：{', '.join(info['filled'])} 没能生成图片，成片里暂时用了相邻画面。"
-              f"修改这些分镜的 prompt 后，运行 npm run images -- {episode} --only {ids}{no_refs}，再运行 npm run render -- ep{episode}")
+              f"修改这些分镜的 prompt 后，运行 npm run images -- {episode} --only {ids}{no_refs}，再运行 npm run render -- {episode}")
     if stale_images:
         be.warn_stale_images(episode, stale_images)
 

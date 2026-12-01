@@ -43,7 +43,7 @@ import {
 } from "./components/ui";
 import type { Tone } from "./components/ui";
 import { DEFAULT_OPTIONS } from "./constants";
-import { takeFlash, useInterval, useLeaveGuard } from "./hooks";
+import { takeFlash, useLeaveGuard, usePageRefresh } from "./hooks";
 import { JobPanel } from "./JobPanel";
 import { cn } from "./lib/cn";
 import { SceneList, StoryboardSettings } from "./Storyboard";
@@ -138,12 +138,8 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     load();
   }, [load]);
   const busy = isActive(detail?.job);
-  // 任务运行时定时刷新，出图时新画好的图会陆续显示出来
-  useInterval(load, busy ? 4000 : null);
-  useEffect(() => {
-    window.addEventListener("focus", load);
-    return () => window.removeEventListener("focus", load);
-  }, [load]);
+  // 任务运行时定时刷新，出图时新画好的图会陆续显示出来；切回这一页时也刷新
+  usePageRefresh(load, busy ? 4000 : null);
   useLeaveGuard(dirty || scriptDirty);
 
   if (!detail) {
@@ -520,7 +516,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
       ) : null}
       {detail.storyboardError ? (
         <Alert tone="error">
-          分镜文件有问题：{detail.storyboardError}。可以修好 public/episodes/{id}/storyboard.json，或者按文案重写分镜。
+          分镜文件有问题：{detail.storyboardError}。可以修好这个文件，或者按文案重写分镜。
         </Alert>
       ) : null}
 

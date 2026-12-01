@@ -123,7 +123,7 @@ const SeriesEditor: React.FC<{
   if (series.error) {
     return (
       <Alert tone="error">
-        系列「{series.name}」的文件有问题：{series.error}。修好 public/series/{series.name}/series.json 后刷新这一页。
+        系列「{series.name}」的文件有问题：{series.error}。修好后刷新这一页。
       </Alert>
     );
   }

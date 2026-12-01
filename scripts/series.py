@@ -28,7 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_episode as be  # noqa: E402
 
-SERIES_DIR = be.ROOT / "public" / "series"
+SERIES_DIR = be.ASSET_DIR / "series"
 SERIES_FILE = "series.json"
 NAME_MAX = 20
 BAD_NAME_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')

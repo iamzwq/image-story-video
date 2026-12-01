@@ -8,7 +8,10 @@ import type { StoryProps, Timeline } from "./types";
 const loadTimeline = async (episode: string, signal: AbortSignal) => {
   const res = await fetch(staticFile(`episodes/${episode}/timeline.json`), { signal, cache: "no-store" });
   if (!res.ok) {
-    throw new Error(`读取 episodes/${episode}/timeline.json 失败，请先运行 npm run voice -- ${episode}`);
+    throw new Error(
+      `读取 episodes/${episode}/timeline.json 失败：请先运行 npm run voice -- ${episode}。` +
+        "预览、导出请用 npm run dev、npm run render，直接运行 npx remotion 时找不到数据目录（DATA_DIR）里的素材",
+    );
   }
   return (await res.json()) as Timeline;
 };

@@ -97,6 +97,56 @@ export const useInterval = (callback: () => void, delay: number | null) => {
   }, [delay]);
 };
 
+/**
+ * 页面在前台时每隔 delay 毫秒刷新一次（delay 为 null 就不定时刷新），切到别的标签页、最小化时不刷新；
+ * 回到这一页、窗口重新获得焦点时马上刷新一次，在命令行里做的改动也能看到
+ */
+export const usePageRefresh = (callback: () => void, delay: number | null) => {
+  const saved = useRef(callback);
+  useEffect(() => {
+    saved.current = callback;
+  });
+  useEffect(() => {
+    let last = 0;
+    const run = () => {
+      // 切回来时 visibilitychange 和 focus 常常一起触发，只刷新一次
+      if (document.visibilityState !== "visible" || Date.now() - last < 1000) {
+        return;
+      }
+      last = Date.now();
+      saved.current();
+    };
+    const id = delay === null ? 0 : window.setInterval(run, delay);
+    document.addEventListener("visibilitychange", run);
+    window.addEventListener("focus", run);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", run);
+      window.removeEventListener("focus", run);
+    };
+  }, [delay]);
+};
+
+/** 记在浏览器里的状态（localStorage），刷新页面后还在；存不了（如隐私模式）时只在这次打开期间有效 */
+export const useStoredState = <T>(key: string, initial: T) => {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const raw = window.localStorage.getItem(key);
+      return raw === null ? initial : (JSON.parse(raw) as T);
+    } catch {
+      return initial;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      // 存不了就算了
+    }
+  }, [key, value]);
+  return [value, setValue] as const;
+};
+
 /** 所有系列和它们的角色库；还没读到时是 null，读不到时当作没有系列 */
 export const useSeriesList = () => {
   const [list, setList] = useState<Series[] | null>(null);

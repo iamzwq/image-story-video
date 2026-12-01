@@ -773,7 +773,7 @@ def main() -> None:
     stale_images = create_storyboard(args.episode, md_path, args.voice, args.rate, args.aspect, args.images,
                                      series or None)
     be.build(args.episode, build_args)
-    print(f"建议先打开 public/episodes/{args.episode}/prompts.md 看一遍画面描述，不满意的地方可以直接改 storyboard.json 或让 AI 改。")
+    print(f"建议先打开 {be.rel(sb_path.with_name('prompts.md'))} 看一遍画面描述，不满意的地方可以直接改 storyboard.json 或让 AI 改。")
     hint = consistency_hint(args.episode, be.load_storyboard(sb_path)["scenes"])
     if hint:
         print(hint)

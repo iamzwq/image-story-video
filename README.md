@@ -79,14 +79,15 @@ npm run web
 2. **新建视频**：粘贴文案或导入 .md / .txt 文件（写法见「[文案怎么写](#文案怎么写)」），选配音音色（可以试听）、语速、画面比例和图片张数。做系列视频时还要选「系列」，见「[做系列视频](#做系列视频)」。
 3. **写分镜**：AI 会纠正读音、推荐画风、设计人物，再把文案分成一个个画面并写好出图提示词，通常 1–3 分钟。写好后逐个画面检查，台词、出图提示词、画风、角色外貌、读音、镜头运动都可以直接改，保存后自动重新配音。
 4. **出图**：先试画 4 张看画风和人物，满意再生成全部。出图前显示预计费用，可以设上限；不满意的画面改好提示词后单独重画。
-5. **预览、导出**：在网页里直接播放，满意后导出 MP4 和封面（存在 `out/`），点「打开所在文件夹」就能找到成片，也可以在网页上下载。
+5. **预览、导出**：在网页里直接播放，满意后导出 MP4 和封面（存在 `out/`），点「打开所在文件夹」就能找到成片，也可以在网页上下载。导出时只用到这一集的文件，视频做得再多也不会变慢。
 
 也可以点「一键生成视频」，从写分镜一直做到导出，中途不用操作。7 分钟左右的视频大约要 15–30 分钟，出图约 5–10 元。
 
 - 写分镜、出图、导出都在后台运行，一次运行一个，其余排队。关掉网页不影响后台任务；关掉运行 `npm run web` 的终端窗口，任务才会停止。
 - 网页没有登录，默认只允许本机访问。
 - 停顿、背景音乐、复用前面的图片等少数设置网页上还没有入口，要直接改分镜文件，见命令行文档的「[修改视频内容](docs/cli.md#修改视频内容)」。
-- 想用命令行做（批量处理、对比生图模型、导出样片等），见「[命令行制作视频](docs/cli.md)」。网页和命令行用的是同一套文件（`texts/`、`public/episodes/`、`out/`），可以混着用。
+- 想用命令行做（批量处理、对比生图模型、导出样片等），见「[命令行制作视频](docs/cli.md)」。网页和命令行用的是同一套文件（`texts/`、`public/episodes/`、`out/`，设置了[数据目录](#数据目录)时在那个文件夹里），可以混着用。
+- 视频多了以后，左边栏会出现搜索框和「隐藏已完成的」，属于系列的视频按系列分组，点系列名可以收起。
 
 ### 文案怎么写
 
@@ -142,6 +143,27 @@ npm run web
 | 提示词指南 | [文生图提示词](https://help.aliyun.com/zh/model-studio/text-to-image-prompt) | [Seedream 提示词](https://ark.volcengine.com/region:cn-beijing/docs/seedream-4-0-5-0-prompt-guide) |
 | 免费额度 | [新人免费额度、用完即停](https://help.aliyun.com/zh/model-studio/new-free-quota) | — |
 
+## 数据目录
+
+文案、分镜、图片、配音、系列角色库和导出的成片，默认放在项目文件夹的 `texts/`、`public/episodes/`、`public/series/`、`out/` 里，和程序混在一起，不好单独备份。视频做多了，建议换到单独的文件夹，再定期备份这个文件夹（网盘同步、NAS、restic 这类备份工具都可以）：
+
+1. 关掉运行 `npm run web` 的终端窗口。
+2. 新建一个文件夹（例如 `D:\video-data`），把这几个文件夹复制过去，结构和项目文件夹里一样：
+
+   ```text
+   D:\video-data\
+     texts\              文案
+     public\episodes\    各集的分镜、图片、配音
+     public\series\      系列角色库
+     out\                导出的成片和封面
+   ```
+
+3. 在 `.env` 里加一行 `DATA_DIR=D:\video-data`，再运行 `npm run web`。终端里会显示数据目录，「设置」页最下面也能看到。确认视频都在以后，项目文件夹里原来的可以删掉（仓库自带的 001–003 示例提交在 git 里，留着也行）。
+
+- 数据目录要在本机硬盘上。它和项目文件夹在同一个磁盘时，导出不用复制任何文件；不在同一个磁盘时，每次导出会临时复制这一集的图片和配音（十几 MB）。
+- 命令行（`npm run make`、`npm run render` 等）读的是同一个 `.env`，用的也是这个文件夹。预览、导出请用 `npm run dev`、`npm run render`，直接运行 `npx remotion` 时找不到数据目录里的素材。
+- `public/fonts/` 和配音缓存 `.cache/` 留在项目文件夹里，缓存不用备份，丢了会自动重新生成。
+
 ## 项目文件
 
 | 路径 | 说明 |
@@ -153,13 +175,15 @@ npm run web
 | `public/series/<系列名>/` | 系列角色库：`series.json` 里是系列的画风和人物造型，`cast/` 里是定妆图 |
 | `public/episodes/<集数>/` 里的其他文件 | 配音、时间线、字幕和 `prompts.md`，都是自动生成的，不要手改 |
 | `out/` | 导出的成片和封面 |
-| `.env`、`.env.example` | 你的 API Key 和配置模板 |
+| `.env`、`.env.example` | 你的 API Key、数据目录等配置和配置模板 |
 | `remotion.env` | 预览和导出读取的环境变量文件，保持为空 |
-| `scripts/` | `make_video.py` 一键生成，`gen_storyboard.py` 写分镜，`build_episode.py` 配音和时间线，`gen_images.py` 出图，`make_cover.py` 封面，`series.py` 系列角色库 |
+| `scripts/` | `make_video.py` 一键生成，`gen_storyboard.py` 写分镜，`build_episode.py` 配音和时间线，`gen_images.py` 出图，`render.py` 导出视频和单帧，`make_cover.py` 封面，`preview.py` 预览，`series.py` 系列角色库 |
 | `web/` | 网页版：`launch.mjs` 是 `npm run web` 的入口，检查 uv 和 FFmpeg、构建网页、启动后台；`server.py` 是后台，负责读写设置、排队运行 `scripts/` 里的脚本；`src/` 是网页（React + Tailwind CSS + Base UI，neobrutalism 风格，通用组件在 `src/components/ui/`），预览直接用 `src/` 里的视频模板 |
 | `src/` | Remotion 视频模板，封面样式在 `Cover.tsx` |
-| `public/fonts/` | 思源黑体、思源宋体（SIL OFL 协议，可免费商用） |
+| `public/fonts/` | 思源黑体、思源宋体（SIL OFL 协议，可免费商用），由 `src/fonts.ts` 打包进视频模板 |
 | `docs/cli.md` | 命令行制作视频的教程和命令参考 |
+
+`texts/`、`public/episodes/`、`public/series/`、`out/` 是你的数据，设置了 `DATA_DIR` 时都在数据目录里，见「[数据目录](#数据目录)」。
 
 ## 常见问题
 

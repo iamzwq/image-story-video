@@ -1,4 +1,4 @@
-import { Bot, Check, ExternalLink, Images, PlugZap, Save, Undo2, WandSparkles, X } from "lucide-react";
+import { Bot, Check, ExternalLink, HardDrive, Images, PlugZap, Save, Undo2, WandSparkles, X } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import type { ModelInfo, Settings } from "./api";
 import { errorText, request } from "./api";
@@ -309,6 +309,25 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
           {providerCard("ark")}
           {providerCard("bailian")}
         </RadioGroup>
+      </Card>
+
+      <Card className="flex flex-col gap-3">
+        <div>
+          <CardTitle><HardDrive />数据目录</CardTitle>
+          <p className="text-muted">
+            {data.dataDir.custom
+              ? "文案、分镜、图片、配音、系列角色库和导出的成片都在这个文件夹里，定期备份它就行。"
+              : "现在和程序放在一起，在项目文件夹的 texts、public/episodes、public/series、out 里。想单独存放、方便备份，在 .env 里设置 DATA_DIR，见 README 的「数据目录」。"}
+          </p>
+        </div>
+        <code className="w-fit max-w-full rounded-sm border-2 border-ink bg-paper px-2 py-1 font-mono text-label break-all">
+          {data.dataDir.path}
+        </code>
+        {data.dataDir.pending ? (
+          <Alert tone="warn">
+            .env 里的 DATA_DIR 已经改成 {data.dataDir.pending}，关掉运行 npm run web 的终端窗口、重新运行后才生效。
+          </Alert>
+        ) : null}
       </Card>
 
       <div className="sticky bottom-4 z-20 flex flex-wrap items-center gap-3 rounded-base border-2 border-ink bg-white px-5 py-3 shadow-brutal">

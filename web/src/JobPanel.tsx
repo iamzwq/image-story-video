@@ -36,7 +36,7 @@ const COMMAND_LABELS: [RegExp, string][] = [
   [/gen_storyboard\.py/, "写分镜"],
   [/build_episode\.py/, "配音、字幕、时间线"],
   [/gen_images\.py/, "出图"],
-  [/remotion render/, "导出视频"],
+  [/render\.py/, "导出视频"],
   [/make_cover\.py/, "生成封面"],
   [/make_video\.py/, "一键生成"],
 ];
