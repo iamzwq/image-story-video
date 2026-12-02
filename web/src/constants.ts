@@ -57,7 +57,7 @@ export const PROVIDERS = {
     defaultModel: "doubao-seedream-5-5-261028",
     defaultUrl: "https://ark.cn-beijing.volces.com/api/v3",
     links: [
-      { label: "开通模型", href: "https://ark.volcengine.com/region:cn-beijing/openManagement" },
+      { label: "开通模型", href: "https://ark.volcengine.com/region:cn-beijing/openManagement?tab=ComputerVision" },
       { label: "创建 API Key", href: "https://ark.volcengine.com/region:cn-beijing/apiKey" },
     ],
   },

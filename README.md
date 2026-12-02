@@ -126,7 +126,7 @@ npm run web
 | `doubao-seedream-5-5` | 0.13 | 每张 0.05 元 | 约 10 元（出图时勾选「不带参考图」约 7 元） |
 | `doubao-seedream-5-0-flash-260915` | 0.12 | 不收费 | 约 7 元 |
 
-**怎么选**：看重人物前后一致，选支持参考图的 Seedream 或 qwen-image-3.0；只求便宜，z-image-turbo 也够用。拿不准的话，可以用命令行的 `--compare` 让几个模型各出 4 张对比，见「[命令行制作视频](docs/cli.md#npm-run-images调用-api-出图)」。
+**怎么选**：建议使用 `doubao-seedream-5-5` ，我已经测试过了。模型价格都差不多，但是 Seedream 的效果好太多了。你也可以自己试试，可以用命令行的 `--compare` 让几个模型各出 4 张对比，见「[命令行制作视频](docs/cli.md#npm-run-images调用-api-出图)」。
 
 ## 相关网址
 
@@ -135,7 +135,7 @@ npm run web
 | 用途 | 阿里云百炼 | 火山引擎方舟 |
 | --- | --- | --- |
 | 控制台 | [百炼控制台](https://bailian.console.aliyun.com/) | [方舟控制台](https://console.volcengine.com/ark) |
-| 开通模型、创建 API Key | [获取 API Key](https://help.aliyun.com/zh/model-studio/get-api-key) | [开通模型](https://ark.volcengine.com/region:cn-beijing/openManagement)、[API Key](https://ark.volcengine.com/region:cn-beijing/apiKey) |
+| 开通模型、创建 API Key | [获取 API Key](https://help.aliyun.com/zh/model-studio/get-api-key) | [开通模型](https://ark.volcengine.com/region:cn-beijing/openManagement?tab=ComputerVision)、[API Key](https://ark.volcengine.com/region:cn-beijing/apiKey) |
 | 模型价格 | [百炼价格](https://help.aliyun.com/zh/model-studio/model-pricing) | [方舟价格](https://docs.volcengine.com/docs/ark/model-pricing?lang=zh) |
 | 提示词指南 | [文生图提示词](https://help.aliyun.com/zh/model-studio/text-to-image-prompt) | [Seedream 提示词](https://ark.volcengine.com/region:cn-beijing/docs/seedream-4-0-5-0-prompt-guide) |
 | 免费额度 | [新人免费额度、用完即停](https://help.aliyun.com/zh/model-studio/new-free-quota) | — |
