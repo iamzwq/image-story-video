@@ -6,7 +6,6 @@ import {
   Clock,
   ImageOff,
   ImagePlus,
-  Link2,
   Pencil,
   Plus,
   RefreshCw,
@@ -14,44 +13,31 @@ import {
   Trash,
   TriangleExclamationPoint,
   User,
-  Video,
 } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
-import type { EpisodeDetail, Motion, Scene, SceneImage, Storyboard } from "./api";
-import { Button, Card, Chip, Disclosure, Field, Hint, Input, Segmented, Select, Textarea } from "./components/ui";
-import { MOTIONS } from "./constants";
+import type { EpisodeDetail, Scene, SceneImage, Storyboard } from "./api";
+import { Button, Card, Chip, Disclosure, Field, Hint, Input, Segmented, Textarea } from "./components/ui";
 import { cn } from "./lib/cn";
-import { SeriesPicker, VoicePicker } from "./ui";
+import { VoicePicker } from "./ui";
 
 type Update = (fn: (sb: Storyboard) => Storyboard) => void;
 
 const NO_ENTRIES: Record<string, string> = {};
 
-const withSeries = (sb: Storyboard, series: string): Storyboard => {
-  const next = { ...sb };
-  if (series) {
-    next.series = series;
-  } else {
-    delete next.series;
-  }
-  return next;
-};
-
 export const StoryboardSettings: React.FC<{
   sb: Storyboard;
   castImages: Record<string, string>;
-  savedSeries: string;
   locked: boolean;
   defaultOpen: boolean;
   onUpdate: Update;
   onRestyle: () => void;
   onZoom: (url: string, alt?: string) => void;
-}> = ({ sb, castImages, savedSeries, locked, defaultOpen, onUpdate, onRestyle, onZoom }) => {
+}> = ({ sb, castImages, locked, defaultOpen, onUpdate, onRestyle, onZoom }) => {
   const [open, setOpen] = useState(defaultOpen);
   const cast = sb.cast ?? NO_ENTRIES;
   return (
     <Card>
-      <Disclosure title="整体设置" meta="系列、画风、人物、读音、配音" open={open} onOpenChange={setOpen}>
+      <Disclosure title="整体设置" meta="画风、人物、读音、配音" open={open} onOpenChange={setOpen}>
         <div className="flex flex-col gap-4">
           <div className="grid gap-4 md:grid-cols-2">
             <Field label="标题">
@@ -69,28 +55,15 @@ export const StoryboardSettings: React.FC<{
               />
             </Field>
           </div>
-          <SeriesPicker
-            // 保存后（可能新建了系列）重新读取系列列表
-            key={savedSeries}
-            value={sb.series ?? ""}
-            disabled={locked}
-            onChange={(v) => onUpdate((s) => withSeries(s, v))}
-            hint={
-              <>
-                同一个系列的视频共用画风和角色库，新角色出图时自动存入，已有角色直接复用定妆图。选了还没有的系列，保存时新建，画风用这一集的。
-                <a href={`#/series${sb.series ? `/${encodeURIComponent(sb.series)}` : ""}`}>查看系列角色库</a>
-              </>
-            }
-          />
           <Field
             label="画风"
-            hint="会拼在每条出图提示词的末尾，让所有图片看起来是同一套作品。改了画风，已有的图片要重画才会用上新画风。"
+            hint="会拼在每条出图提示词的末尾，让所有图片拼起来像同一幅长卷。末尾那段长卷的构图要求不要删；改了画风，已有的图片要重画才会用上新画风。"
           >
             <Textarea
               rows={4}
               value={sb.imageStyle ?? ""}
               disabled={locked}
-              placeholder="例如：以绢帛为底，矿物颜料平涂，墨线勾形……（写怎么画，不写画什么）"
+              placeholder="例如：矿物颜料平涂，墨线勾形……（写怎么画，不写画什么；不要写纸张、绢本、边框）"
               onChange={(e) => onUpdate((s) => ({ ...s, imageStyle: e.target.value }))}
             />
           </Field>
@@ -122,9 +95,7 @@ export const StoryboardSettings: React.FC<{
             onChange={(next) => onUpdate((s) => ({ ...s, pronunciation: next }))}
           />
           <p className="text-muted">
-            画面比例：<strong className="text-ink">{sb.aspect ?? "9:16"}</strong>
-            {sb.layout === "scroll" ? "，横向长卷（各张图从左到右拼成一幅长卷）" : ""}
-            （换比例或画面形式要重写分镜，图片也要全部重画）
+            画面：横屏 16:9，各张图从左到右拼成一幅长卷。改图片张数要重写分镜，图片也要全部重画。
           </p>
         </div>
       </Disclosure>
@@ -148,7 +119,7 @@ const CastEditor: React.FC<{
       {names.length ? (
         <>
           <Hint>
-            全集出场 2 个及以上画面的角色，出图时会先画一张定妆图作为参考，让人物前后长得一样；只出场 1 个画面的角色直接用文字描述外貌，不多画定妆图。改了外貌，下次出图会自动重画定妆图。
+            出图时默认用文字描述角色外貌。勾选「带参考图」时，全集出场 2 个及以上画面的角色会先画一张定妆图作为参考，让人物前后长得一样；改了外貌，下次带参考图出图会自动重画定妆图。
           </Hint>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] gap-3">
             {names.map((name) => (
@@ -294,8 +265,7 @@ export const SceneList: React.FC<{
   const [expanded, setExpanded] = useState(false);
   const sectionRef = useRef<HTMLElement>(null);
   const castNames = Object.keys(sb.cast ?? NO_ENTRIES);
-  const aspect = (sb.aspect ?? "9:16").replace(":", " / ");
-  const isMissing = (sc: Scene) => sc.type !== "chapter" && !sc.reuse && !detail.sceneImages[sc.id];
+  const isMissing = (sc: Scene) => sc.type !== "chapter" && !detail.sceneImages[sc.id];
   const isChanged = (sc: Scene) => {
     const img = detail.sceneImages[sc.id];
     return Boolean(img && img.prompt !== null && img.prompt !== (sc.prompt ?? ""));
@@ -354,12 +324,9 @@ export const SceneList: React.FC<{
             key={sc.id}
             scene={sc}
             image={detail.sceneImages[sc.id]}
-            reuseImage={sc.reuse ? detail.sceneImages[sc.reuse] : undefined}
             duration={detail.durations[sc.id]}
             changed={isChanged(sc)}
             castNames={castNames}
-            aspect={aspect}
-            scroll={sb.layout === "scroll"}
             locked={locked}
             jobsBlocked={jobsBlocked}
             onChange={(patch) => updateScene(sc.id, patch)}
@@ -388,41 +355,35 @@ export const SceneList: React.FC<{
 const SceneCard: React.FC<{
   scene: Scene;
   image?: SceneImage;
-  reuseImage?: SceneImage;
   duration?: number;
   changed: boolean;
   castNames: string[];
-  aspect: string;
-  scroll: boolean;
   locked: boolean;
   jobsBlocked: boolean;
   onChange: (patch: Partial<Scene>) => void;
   onRedraw: () => void;
   onZoom: (url: string, alt?: string) => void;
-}> = ({ scene, image, reuseImage, duration, changed, castNames, aspect, scroll, locked, jobsBlocked, onChange, onRedraw, onZoom }) => {
+}> = ({ scene, image, duration, changed, castNames, locked, jobsBlocked, onChange, onRedraw, onZoom }) => {
   const [editing, setEditing] = useState(false);
-  const shown = image ?? reuseImage;
-  const motion = MOTIONS.find((m) => m.id === scene.motion)?.label;
   return (
     <article
       className={cn(
-        "grid grid-cols-[96px_minmax(0,1fr)] gap-4 rounded-base border-2 border-ink bg-white p-3 transition-shadow md:grid-cols-[132px_minmax(0,1fr)]",
+        "grid grid-cols-[132px_minmax(0,1fr)] gap-4 rounded-base border-2 border-ink bg-white p-3 transition-shadow md:grid-cols-[200px_minmax(0,1fr)]",
         editing ? "shadow-brutal" : "shadow-brutal-sm",
       )}
     >
       <button
         type="button"
-        className="max-h-59 cursor-zoom-in self-start overflow-hidden rounded-sm border-2 border-ink bg-[repeating-linear-gradient(135deg,var(--color-paper)_0_10px,var(--color-paper-deep)_10px_20px)] text-xs font-semibold text-muted disabled:cursor-default"
-        style={{ aspectRatio: aspect }}
-        disabled={!shown}
-        onClick={() => shown && onZoom(shown.url, scene.visual || scene.id)}
+        className="aspect-video cursor-zoom-in self-start overflow-hidden rounded-sm border-2 border-ink bg-[repeating-linear-gradient(135deg,var(--color-paper)_0_10px,var(--color-paper-deep)_10px_20px)] text-xs font-semibold text-muted disabled:cursor-default"
+        disabled={!image}
+        onClick={() => image && onZoom(image.url, scene.visual || scene.id)}
       >
-        {shown ? (
-          <img src={shown.url} alt={scene.visual || scene.id} loading="lazy" className="size-full object-cover" />
+        {image ? (
+          <img src={image.url} alt={scene.visual || scene.id} loading="lazy" className="size-full object-cover" />
         ) : (
           <span className="flex flex-col items-center gap-1 px-1">
-            {scene.reuse ? <Link2 className="size-5" /> : <ImageOff className="size-5" />}
-            {scene.reuse ? `复用 ${scene.reuse}` : "待出图"}
+            <ImageOff className="size-5" />
+            待出图
           </span>
         )}
       </button>
@@ -443,34 +404,28 @@ const SceneCard: React.FC<{
               {editing ? <ChevronUp strokeWidth={3} /> : <Pencil />}
               {editing ? "收起" : "编辑"}
             </Button>
-            {scene.reuse ? null : (
-              <Button
-                size="sm"
-                variant={image ? "default" : "primary"}
-                disabled={jobsBlocked || !(scene.prompt ?? "").trim()}
-                title={jobsBlocked ? "有未保存的修改或任务在运行" : undefined}
-                onClick={onRedraw}
-              >
-                {image ? <RefreshCw /> : <ImagePlus />}
-                {image ? "重画" : "出图"}
-              </Button>
-            )}
+            <Button
+              size="sm"
+              variant={image ? "default" : "primary"}
+              disabled={jobsBlocked || !(scene.prompt ?? "").trim()}
+              title={jobsBlocked ? "有未保存的修改或任务在运行" : undefined}
+              onClick={onRedraw}
+            >
+              {image ? <RefreshCw /> : <ImagePlus />}
+              {image ? "重画" : "出图"}
+            </Button>
           </div>
         </div>
         {editing ? (
-          <SceneEditor scene={scene} castNames={castNames} scroll={scroll} locked={locked} onChange={onChange} />
+          <SceneEditor scene={scene} castNames={castNames} locked={locked} onChange={onChange} />
         ) : (
           <>
             <p className="text-reading">
               {scene.lines.join("") || <span className="text-muted">（没有台词，停留 {scene.hold ?? 2} 秒）</span>}
             </p>
-            {scene.reuse ? (
-              <p className="text-muted">复用 {scene.reuse} 的图片，不用单独出图</p>
-            ) : (
-              <p className="text-label text-muted">
-                {scene.prompt || <span className="font-semibold text-warn-ink">还没有出图提示词</span>}
-              </p>
-            )}
+            <p className="text-label text-muted">
+              {scene.prompt || <span className="font-semibold text-warn-ink">还没有出图提示词</span>}
+            </p>
             <div className="flex flex-wrap gap-1.5">
               {(scene.cast ?? []).map((n) => (
                 <Chip key={n}>
@@ -478,18 +433,6 @@ const SceneCard: React.FC<{
                   {n}
                 </Chip>
               ))}
-              {motion && !scroll ? (
-                <Chip tone="plain">
-                  <Video />
-                  镜头：{motion}
-                </Chip>
-              ) : null}
-              {scene.follow && !scroll ? (
-                <Chip tone="plain">
-                  <Link2 />
-                  延续 {scene.follow} 的场景
-                </Chip>
-              ) : null}
               {changed ? (
                 <Chip tone="warn">
                   <TriangleExclamationPoint />
@@ -513,10 +456,9 @@ const splitLines = (text: string) =>
 const SceneEditor: React.FC<{
   scene: Scene;
   castNames: string[];
-  scroll: boolean;
   locked: boolean;
   onChange: (patch: Partial<Scene>) => void;
-}> = ({ scene, castNames, scroll, locked, onChange }) => {
+}> = ({ scene, castNames, locked, onChange }) => {
   // 台词按行编辑：保留输入中的空行，写回分镜时去掉
   const joined = scene.lines.join("\n");
   const [linesText, setLinesText] = useState(joined);
@@ -527,27 +469,14 @@ const SceneEditor: React.FC<{
   const cast = scene.cast ?? [];
   return (
     <div className="flex flex-col gap-3 pt-1">
-      <div className="grid gap-3 md:grid-cols-2">
-        <Field label="画面说明">
-          <Input
-            value={scene.visual ?? ""}
-            maxLength={16}
-            disabled={locked}
-            onChange={(e) => onChange({ visual: e.target.value })}
-          />
-        </Field>
-        {/* 长卷模式的镜头沿长卷横移，不用逐张设置 */}
-        {scroll ? null : (
-          <Field label="镜头运动" nativeLabel={false}>
-            <Select
-              value={scene.motion ?? ""}
-              disabled={locked}
-              items={[{ value: "", label: "自动" }, ...MOTIONS.map((m) => ({ value: m.id, label: m.label }))]}
-              onChange={(v) => onChange({ motion: (v || undefined) as Motion | undefined })}
-            />
-          </Field>
-        )}
-      </div>
+      <Field label="画面说明">
+        <Input
+          value={scene.visual ?? ""}
+          maxLength={16}
+          disabled={locked}
+          onChange={(e) => onChange({ visual: e.target.value })}
+        />
+      </Field>
       <Field label="台词" hint="一行一句。改了台词，保存后会重新配音，字幕也跟着变。">
         <Textarea
           rows={Math.max(2, linesText.split("\n").length)}
@@ -559,20 +488,18 @@ const SceneEditor: React.FC<{
           }}
         />
       </Field>
-      {scene.reuse ? null : (
-        <Field
-          label="出图提示词"
-          hint="只写画面内容：主体、动作、场景、景别、光线。画风和画面比例会自动加上；画面里不要出现文字。"
-        >
-          <Textarea
-            rows={4}
-            value={scene.prompt ?? ""}
-            disabled={locked}
-            onChange={(e) => onChange({ prompt: e.target.value })}
-          />
-        </Field>
-      )}
-      {castNames.length && !scene.reuse ? (
+      <Field
+        label="出图提示词"
+        hint="只写画面内容：主体、动作、场景、光线，用平视略俯的全景。画风和长卷的构图要求会自动加上；画面里不要出现文字。"
+      >
+        <Textarea
+          rows={4}
+          value={scene.prompt ?? ""}
+          disabled={locked}
+          onChange={(e) => onChange({ prompt: e.target.value })}
+        />
+      </Field>
+      {castNames.length ? (
         <div className="flex flex-col gap-1.5">
           <span className={sectionLabel}>画面里的角色</span>
           <div className="flex flex-wrap gap-1.5">
@@ -599,7 +526,7 @@ const SceneEditor: React.FC<{
               );
             })}
           </div>
-          <Hint>选中的角色出图时会参考他的定妆图；提示词里直接写角色名，不用再写长相。</Hint>
+          <Hint>提示词里直接写角色名，不用再写长相：出图时会按角色表补上外貌，带参考图时还会参考他的定妆图。</Hint>
         </div>
       ) : null}
     </div>

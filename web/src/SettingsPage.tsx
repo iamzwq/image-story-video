@@ -316,8 +316,8 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
           <CardTitle><HardDrive />数据目录</CardTitle>
           <p className="text-muted">
             {data.dataDir.custom
-              ? "文案、分镜、图片、配音、系列角色库和导出的成片都在这个文件夹里，定期备份它就行。"
-              : "现在和程序放在一起，在项目文件夹的 texts、public/episodes、public/series、out 里。想单独存放、方便备份，在 .env 里设置 DATA_DIR，见 README 的「数据目录」。"}
+              ? "文案、分镜、图片、配音和导出的成片都在这个文件夹里，定期备份它就行。"
+              : "现在和程序放在一起，在项目文件夹的 texts、public/episodes、out 里。想单独存放、方便备份，在 .env 里设置 DATA_DIR，见 README 的「数据目录」。"}
           </p>
         </div>
         <code className="w-fit max-w-full rounded-sm border-2 border-ink bg-paper px-2 py-1 font-mono text-label break-all">

@@ -31,12 +31,10 @@ export const Captions: React.FC<{ captions: Caption[] }> = ({ captions }) => {
     return null;
   }
   const caption = captions[index];
-  const portrait = height > width;
   const unit = Math.min(width, height) / 1080;
-  // 竖屏左右各留 10%，避开抖音等平台右侧的点赞/评论按钮
-  const maxWidth = portrait ? width * 0.8 : width * 0.7;
+  const maxWidth = width * 0.7;
   // 一条字幕始终保持一行：字数多时自动缩小字号
-  const fontSize = Math.min((portrait ? 62 : 56) * unit, maxWidth / Math.max(textWidth(caption.text), 1));
+  const fontSize = Math.min(56 * unit, maxWidth / Math.max(textWidth(caption.text), 1));
   const local = frame - Math.round(caption.start * fps);
 
   return (
@@ -45,8 +43,7 @@ export const Captions: React.FC<{ captions: Caption[] }> = ({ captions }) => {
         position: "absolute",
         left: 0,
         right: 0,
-        top: portrait ? height * 0.655 : undefined,
-        bottom: portrait ? undefined : height * 0.08,
+        bottom: height * 0.08,
         display: "flex",
         justifyContent: "center",
       }}

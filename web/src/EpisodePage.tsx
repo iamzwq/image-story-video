@@ -1,7 +1,6 @@
 import {
   ArrowRight,
   AudioLines,
-  Brush,
   Captions,
   Check,
   Clapperboard,
@@ -52,7 +51,7 @@ import { CostLimit, SettingsLink, StoryboardOptionsForm } from "./ui";
 const Preview = React.lazy(() => import("./Preview").then((m) => ({ default: m.Preview })));
 
 type Notice = { tone: "ok" | "warn" | "error"; text: string; code?: string };
-type ImagesRequest = { mode: "pilot" | "missing" | "all" | "only"; ids?: string; title: string };
+type ImagesRequest = { mode: "missing" | "all" | "only"; ids?: string; title: string };
 type DialogState =
   | { kind: "images"; request: ImagesRequest }
   | { kind: "confirm"; title: string; body: React.ReactNode; action: string; run: () => void }
@@ -180,11 +179,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
   const savedOptions: StoryboardOptions = {
     voice: saved?.voice ?? options.voice,
     rate: saved?.rate ?? options.rate,
-    aspect: saved?.aspect ?? options.aspect,
     images: options.images,
-    // 草稿不属于系列，这时用新建视频时选的系列
-    series: saved?.series ?? (detail.draft ? options.series : ""),
-    scroll: saved ? saved.layout === "scroll" : options.scroll,
   };
 
   const openImages = (req: ImagesRequest) => setDialog({ kind: "images", request: req });
@@ -314,7 +309,6 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
           <StepCard tag="下一步" title="出图">
             <p>
               {have ? `已有 ${have}/${need} 张图。` : `一共要画 ${need} 张图。`}
-              {have === 0 && need > 4 ? "建议先试画 4 张看看画风和人物，满意再生成全部。" : ""}
               不满意的图，改好画风或提示词后点画面上的「重画」。
             </p>
             {!detail.hasStyle ? (
@@ -332,18 +326,8 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
               </Alert>
             ) : null}
             <Actions>
-              {have === 0 && need > 4 ? (
-                <Button
-                  variant="primary"
-                  disabled={jobsBlocked}
-                  onClick={() => openImages({ mode: "pilot", title: "试画 4 张" })}
-                >
-                  <Brush />
-                  试画 4 张
-                </Button>
-              ) : null}
               <Button
-                variant={have ? "primary" : "default"}
+                variant="primary"
                 disabled={jobsBlocked}
                 onClick={() =>
                   openImages({ mode: "missing", title: have ? `生成缺少的 ${missing} 张图` : `生成全部 ${need} 张图` })
@@ -389,7 +373,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
               {cover ? (
                 <button
                   type="button"
-                  className="w-24 flex-none cursor-zoom-in overflow-hidden rounded-base border-2 border-ink shadow-brutal-sm"
+                  className="w-40 flex-none cursor-zoom-in overflow-hidden rounded-base border-2 border-ink shadow-brutal-sm"
                   title="看大图"
                   onClick={() => setDialog({ kind: "zoom", url: cover.url, alt: "??" })}
                 >
@@ -471,7 +455,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
         </Alert>
       ) : null}
 
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_clamp(290px,28vw,400px)]">
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_clamp(360px,36vw,560px)]">
         <div className="flex min-w-0 flex-col gap-5">
           {nextStep()}
           {saved ? (
@@ -516,7 +500,6 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
               <StoryboardSettings
                 sb={sb}
                 castImages={detail.castImages}
-                savedSeries={detail.series}
                 locked={locked}
                 defaultOpen={have === 0}
                 onUpdate={update}
@@ -566,7 +549,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
                 <Preview episode={id} timeline={detail.timeline} version={detail.timelineVersion} />
               </Suspense>
             ) : (
-              <p className="text-muted">写好分镜后可以在这里预览，还没出图的画面先显示占位图。</p>
+              <p className="text-muted">写好分镜后可以在这里预览，还没出图的画面先空着。</p>
             )}
             {dirty ? <Hint>预览的是保存前的版本，保存后会自动更新。</Hint> : null}
           </Card>
@@ -615,7 +598,6 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
       {dialog?.kind === "make" ? (
         <MakeDialog
           hasStoryboard={Boolean(saved)}
-          scroll={saved ? saved.layout === "scroll" : options.scroll}
           onClose={() => setDialog(null)}
           onStart={(opts) => startJob("make", { ...options, ...opts })}
         />
@@ -802,7 +784,7 @@ const ImagesDialog: React.FC<{
   onClose: () => void;
   onStart: (opts: Record<string, unknown>) => void;
 }> = ({ episode, req, onClose, onStart }) => {
-  const [noRefs, setNoRefs] = useState(false);
+  const [refs, setRefs] = useState(false);
   const [estimate, setEstimate] = useState<Estimate | null>(null);
   const [error, setError] = useState<{ text: string; code: string } | null>(null);
   const [maxCost, setMaxCost] = useState<number | null>(null);
@@ -815,11 +797,8 @@ const ImagesDialog: React.FC<{
     if (req.ids) {
       query.set("ids", req.ids);
     }
-    if (req.mode === "pilot") {
-      query.set("pilot", "4");
-    }
-    if (noRefs) {
-      query.set("noRefs", "1");
+    if (refs) {
+      query.set("refs", "1");
     }
     request<Estimate>(`/api/episodes/${episode}/estimate?${query}`)
       .then((e) => {
@@ -836,7 +815,7 @@ const ImagesDialog: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [episode, req, noRefs]);
+  }, [episode, req, refs]);
 
   return (
     <Dialog
@@ -848,7 +827,7 @@ const ImagesDialog: React.FC<{
           <Button
             variant="primary"
             disabled={!estimate || estimate.count === 0}
-            onClick={() => onStart({ mode: req.mode, ids: req.ids, pilot: 4, noRefs, maxCost: maxCost ?? 20 })}
+            onClick={() => onStart({ mode: req.mode, ids: req.ids, refs, maxCost: maxCost ?? 20 })}
           >
             <ImagePlus />
             开始出图
@@ -876,7 +855,6 @@ const ImagesDialog: React.FC<{
             用 <strong>{estimate.provider}</strong> 生成 {estimate.count} 张图（{estimate.ids.slice(0, 8).join("、")}
             {estimate.ids.length > 8 ? " 等" : ""}）
             {estimate.sheets.length ? `，先画 ${estimate.sheets.length} 张角色定妆图（${estimate.sheets.join("、")}）` : ""}
-            {estimate.reused.length ? `，${estimate.reused.join("、")} 直接用系列角色库里的定妆图` : ""}
             {estimate.refs ? `，共带 ${estimate.refs} 张参考图` : ""}。
           </p>
           <div className="rounded-base border-2 border-ink bg-main-soft px-3.5 py-2.5">
@@ -894,8 +872,8 @@ const ImagesDialog: React.FC<{
             <p className="text-xs text-muted">参考价，以平台账单为准；审核没通过或失败的不收费</p>
           </div>
           {estimate.refsSupported ? (
-            <Checkbox checked={noRefs} onChange={setNoRefs}>
-              不带参考图：省掉参考图的费用，人物前后一致性差一些
+            <Checkbox checked={refs} onChange={setRefs}>
+              带参考图：先给角色画定妆图，人物前后更一致，费用会多一些
             </Checkbox>
           ) : null}
           <CostLimit
@@ -913,12 +891,11 @@ const ImagesDialog: React.FC<{
 
 const MakeDialog: React.FC<{
   hasStoryboard: boolean;
-  scroll: boolean;
   onClose: () => void;
   onStart: (opts: Record<string, unknown>) => void;
-}> = ({ hasStoryboard, scroll, onClose, onStart }) => {
+}> = ({ hasStoryboard, onClose, onStart }) => {
   const [maxCost, setMaxCost] = useState(20);
-  const [noRefs, setNoRefs] = useState(false);
+  const [refs, setRefs] = useState(false);
   return (
     <Dialog
       title="一键生成视频"
@@ -926,7 +903,7 @@ const MakeDialog: React.FC<{
       actions={
         <>
           <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" onClick={() => onStart({ maxCost, noRefs })}>
+          <Button variant="primary" onClick={() => onStart({ maxCost, refs })}>
             <Zap />
             开始
           </Button>
@@ -939,11 +916,9 @@ const MakeDialog: React.FC<{
           {hasStoryboard ? "，已经做好的步骤会跳过" : ""}。
         </p>
         <CostLimit label="出图费用上限" value={maxCost} onChange={setMaxCost} note="（预计超过就不出图，不会花钱）" />
-        {scroll ? null : (
-          <Checkbox checked={noRefs} onChange={setNoRefs}>
-            不带参考图：省钱，人物前后一致性差一些
-          </Checkbox>
-        )}
+        <Checkbox checked={refs} onChange={setRefs}>
+          带参考图：先给角色画定妆图，人物前后更一致，费用会多一些
+        </Checkbox>
         <Hint>5 分钟的视频大约要 15–30 分钟。没画成的图（通常是审核没过）先用相邻画面代替，结束后可以单独重画。</Hint>
       </div>
     </Dialog>

@@ -4,7 +4,7 @@ import { assetUrl } from "../assets";
 import type { ChapterScene, ImageScene, Timeline } from "../types";
 import { ChapterCard } from "./ChapterCard";
 
-// 长卷模式：各画面的 16:9 图片按顺序从左到右拼成一幅长卷，相邻两张重叠一段并羽化融合。
+// 各画面的 16:9 图片按顺序从左到右拼成一幅长卷，相邻两张重叠一段并羽化融合。
 // 讲到哪一张，镜头就停在哪一张上缓慢右移；换图时带缓动卷到下一张，中间有章节卡时在章节卡后面卷过去
 const IMAGE_ASPECT = 16 / 9;
 const ZOOM = 1.2; // 长卷比画面高多少：每张图比画面宽，停留时才有缓慢右移的余量

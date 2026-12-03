@@ -5,16 +5,15 @@
 """按 storyboard.json 调用生图 API 批量出图（阿里云百炼 / 火山引擎方舟）。
 
     npm run images -- 001                    生成所有还没有图片的分镜
-    npm run images -- 001 --pilot            先挑 4 张试画风
-    npm run images -- 001 --only S07,S22     只生成（或重画）指定的分镜
-    npm run images -- 001 --compare --pilot  两个平台各出几张，生成对比页 compare/index.html
+    npm run images -- 001 --only S03,S07     只生成（或重画）指定的分镜
+    npm run images -- 001 --compare          两个平台各出 4 张，生成对比页 compare/index.html
     npm run images -- 001 --compare z-image-turbo,qwen-image-3.0   对比不同模型
     npm run images -- 001 --dry-run          只列出要生成的图和提示词，不调用接口
-    npm run images -- 001 --no-refs          不带参考图，角色外貌只用文字描述
+    npm run images -- 001 --refs             带参考图：先给角色画定妆图，人物前后更一致（每张图多约 0.05 元）
 
-分镜里有角色表（cast）时，先给用到的角色各画一张定妆图（images/cast/角色名.jpg）；之后每个分镜都把画面里
-角色的定妆图，以及 follow 指向的上一格画面，作为参考图一起传给生图接口，让人物和场景前后连贯。
-这一集属于系列（series）时，系列角色库里已有定妆图的角色直接复用，不用再画；新角色画完定妆图后自动存入角色库。
+默认不带参考图，角色外貌用文字写进提示词。加 --refs 时，分镜里有角色表（cast）就先给出场 2 个及以上画面的角色
+各画一张定妆图（images/cast/角色名.jpg），之后每个分镜都把画面里角色的定妆图作为参考图一起传给生图接口。
+图片都是横版 16:9，会从左到右拼成一幅长卷。
 
 API Key 等配置写在项目根目录的 .env 里（参考 .env.example）。
 """
@@ -40,12 +39,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_episode as be  # noqa: E402
-import series as sr  # noqa: E402
 from api_common import ApiError, LLMError, chat, classify_error, download, llm_settings, post_json  # noqa: E402
 from envfile import env, load_env  # noqa: E402
 
-# 生图分辨率：9:16 用 1152×2048，两家都在推荐范围内，Seedream 按 ≤2.61MP 档位计费
-GEN_SIZES = {"9:16": (1152, 2048), "16:9": (2048, 1152), "1:1": (1536, 1536), "3:4": (1296, 1728)}
+# 生图分辨率：16:9 用 2048×1152，两家都在推荐范围内，Seedream 按 ≤2.61MP 档位计费
+GEN_SIZE = (2048, 1152)
 # qwen-image-3.0-pro 输出面积 ≤225 万像素按 1K 档计费（0.25 元），超过按 2K 档（0.5 元），所以把尺寸控制在 1K 档以内
 QWEN_PRO_1K_PIXELS = 2_250_000
 # 2026-11 官网价格（元/张），只用于运行前的费用预估
@@ -64,8 +62,9 @@ REF_LIMITS = {
     "qwen-image-3.0": 3, "qwen-image-2.1": 10, "qwen-image-2.0": 3,
 }
 MAX_CAST_REFS = 4  # 一个画面最多带几张定妆图，再多的角色只用文字描述外貌
+COMPARE_SAMPLES = 4  # --compare 对比平台、模型时，从整集均匀挑几张出图
 REF_EDGE = 1024  # 参考图上传前缩到长边不超过这么多像素：模型看得清，请求也小
-SHEET_SIZE = GEN_SIZES["3:4"]  # 定妆图是竖版全身像，和视频比例无关
+SHEET_SIZE = (1296, 1728)  # 定妆图是 3:4 竖版全身像，和视频比例无关
 ALIASES = {
     "bailian": "bailian", "aliyun": "bailian", "dashscope": "bailian", "qwen": "bailian", "z-image": "bailian",
     "ark": "ark", "volc": "ark", "volcengine": "ark", "seedream": "ark", "doubao": "ark", "jimeng": "ark",
@@ -237,26 +236,22 @@ def ref_limit(model: str) -> int:
     return lookup(REF_LIMITS, model) or 0
 
 
-def ref_intro(names: list[str], follow: bool) -> str:
-    """说明每张参考图是什么，放在提示词最前面。names 是带了定妆图的角色，follow 表示最后一张是上一格画面。"""
-    parts = []
+def ref_intro(names: list[str]) -> str:
+    """说明每张参考图是什么，放在提示词最前面。names 是带了定妆图的角色。"""
+    if not names:
+        return ""
     if len(names) == 1:
-        parts.append(f"图1是{names[0]}的定妆图，画中{names[0]}的相貌、发型、服饰和配色要和定妆图一致")
-    elif names:
+        intro = f"图1是{names[0]}的定妆图，画中{names[0]}的相貌、发型、服饰和配色要和定妆图一致"
+    else:
         labels = "、".join(f"图{i}" for i in range(1, len(names) + 1))
-        parts.append(f"{labels}依次是{'、'.join(names)}的定妆图，画中这几个人物的相貌、发型、服饰和配色要和各自的定妆图一致")
-    if names:
-        parts[-1] += "，动作、神态和位置按画面描述来画，不要照搬定妆图的站姿和纯色背景。"
-    if follow:
-        parts.append(f"图{len(names) + 1}是上一格画面，沿用它的地点、陈设、光线和色调，"
-                     "构图、景别和人物动作按画面描述重新安排，不要照抄。")
-    return ("".join(parts) + "画面：") if parts else ""
+        intro = f"{labels}依次是{'、'.join(names)}的定妆图，画中这几个人物的相貌、发型、服饰和配色要和各自的定妆图一致"
+    return intro + "，动作、神态和位置按画面描述来画，不要照搬定妆图的站姿和纯色背景。画面："
 
 
-def compose(sc: dict, text: str, cast: dict[str, str], names: list[str], follow: bool, style: str, aspect: str) -> str:
+def compose(sc: dict, text: str, cast: dict[str, str], names: list[str], style: str) -> str:
     """完整的出图提示词。names 是带了定妆图的角色；画面里其他角色的外貌用文字写进提示词。"""
     looks = [(n, cast[n]) for n in dict.fromkeys(sc.get("cast") or []) if n in cast and n not in names]
-    return ref_intro(names, follow) + be.scene_prompt(text, looks, style, aspect)
+    return ref_intro(names) + be.scene_prompt(text, looks, style)
 
 
 @functools.lru_cache(maxsize=64)
@@ -374,17 +369,14 @@ def select_scenes(sb: dict, ep_dir: Path, episode: str, args: argparse.Namespace
         if unknown:
             be.die(f"找不到这些分镜：{', '.join(unknown)}")
         chosen = [by_id[x] for x in ids]
-        for sc in [sc for sc in chosen if sc.get("reuse")]:
-            print(f"注意：{sc['id']} 复用 {sc['reuse']} 的图片，不需要单独出图，已跳过")
-        chosen = [sc for sc in chosen if not sc.get("reuse")]
     else:
-        chosen = [sc for sc in image_scenes if not sc.get("reuse")]
+        chosen = image_scenes
     missing_prompt = [sc["id"] for sc in chosen if not (sc.get("prompt") or "").strip()]
     if missing_prompt:
         print(f"注意：{len(missing_prompt)} 个分镜没有提示词，已跳过（{', '.join(missing_prompt[:8])}{' 等' if len(missing_prompt) > 8 else ''}）")
     chosen = [sc for sc in chosen if (sc.get("prompt") or "").strip()]
-    if args.pilot and not args.only and chosen:
-        n = min(args.pilot, len(chosen))
+    if args.compare and not args.only and chosen:  # 对比平台、模型时从整集均匀挑几张
+        n = min(COMPARE_SAMPLES, len(chosen))
         idx = sorted({round(i * (len(chosen) - 1) / max(n - 1, 1)) for i in range(n)})
         chosen = [chosen[i] for i in idx]
     if not (args.only or args.force or args.compare):
@@ -410,8 +402,7 @@ class Job:
     scene: dict  # 分镜；定妆图任务是 {"id": 角色名}
     dest: Path  # 图片存到哪个文件夹
     sheet: str = ""  # 定妆图任务：角色名
-    after: str = ""  # 上一格也在这次生成时，要等它画完：上一格的分镜编号
-    refs: list[str] = field(default_factory=list)  # 实际带的参考图：角色名、上一格的分镜编号
+    refs: list[str] = field(default_factory=list)  # 实际带了定妆图的角色名
 
 
 @dataclass
@@ -422,53 +413,37 @@ class Outcome:
     stopped: dict = field(default_factory=dict)  # 账号、Key 出问题的平台 → 原因
 
 
-def plan_refs(sc: dict, cast: dict[str, str], limit: int, has_sheet: Callable[[str], bool],
-              follow: str | None) -> tuple[list[str], str | None]:
-    """这个画面带哪些参考图：(用定妆图的角色名, 上一格的分镜编号)。角色优先，名额不够时不带上一格。
-    has_sheet(角色名) 判断定妆图在不在；follow 是能用的上一格，没有图时为 None。"""
-    names = [n for n in dict.fromkeys(sc.get("cast") or []) if n in cast and has_sheet(n)][:min(limit, MAX_CAST_REFS)]
-    return names, (follow if follow and len(names) < limit else None)
-
-
-def planned_refs(sc: dict, cast: dict[str, str], limit: int, by_id: dict, dest: Path,
-                 in_run: set[str], ready_sheets: set[str]) -> tuple[list[str], str | None]:
-    """预估费用、预览时用：只把真正会有定妆图的角色算进参考图；上一格已经有图，或者这次也会画。"""
-    src = be.follow_source(by_id, sc)
-    ok = src if src and (src in in_run or be.image_file(dest, src)) else None
-    return plan_refs(sc, cast, limit, lambda n: n in ready_sheets, ok)
+def plan_refs(sc: dict, cast: dict[str, str], limit: int, has_sheet: Callable[[str], bool]) -> list[str]:
+    """这个画面带哪些角色的定妆图作为参考图。has_sheet(角色名) 判断定妆图在不在。"""
+    return [n for n in dict.fromkeys(sc.get("cast") or []) if n in cast and has_sheet(n)][:min(limit, MAX_CAST_REFS)]
 
 
 @dataclass
 class SheetPlan:
     draw: list[str] = field(default_factory=list)  # 要新画定妆图的角色（全集出场 ≥ 2 个画面）
-    reuse: list[str] = field(default_factory=list)  # 直接复用系列角色库里定妆图的角色
-    ready: set[str] = field(default_factory=set)  # 这一轮出分镜时实际会有定妆图的角色（已有本地图 + reuse + draw）
+    ready: set[str] = field(default_factory=set)  # 这一轮出分镜时实际会有定妆图的角色（已有的 + draw）
 
 
 def sheet_eligible(sb: dict) -> set[str]:
-    """全集非复用分镜里出场 2 个及以上画面的角色才值得新画定妆图。"""
+    """全集出场 2 个及以上画面的角色才值得新画定妆图。"""
     counts = Counter(
         n
         for sc in sb.get("scenes", [])
-        if sc.get("type") != "chapter" and not sc.get("reuse")
+        if sc.get("type") != "chapter"
         for n in dict.fromkeys(sc.get("cast") or [])
     )
     return {n for n, c in counts.items() if c >= 2}
 
 
-def plan_cost(model: str, todo: list[dict], sheets: SheetPlan, cast: dict[str, str], limit: int, by_id: dict,
-              dest: Path) -> tuple[float, list[int]]:
-    """预估这一批图的费用（元，单价未知的按 0 算），以及每张分镜带几张参考图。"""
-    in_run = {sc["id"] for sc in todo}
-    counts = [len(names) + bool(follow) for names, follow in
-              (planned_refs(sc, cast, limit, by_id, dest, in_run, sheets.ready) for sc in todo)]
+def plan_cost(model: str, todo: list[dict], sheets: SheetPlan, cast: dict[str, str], limit: int) -> tuple[float, list[int]]:
+    """预估这一批图的费用（元，单价未知的按 0 算），以及每张分镜带几张参考图。只把真正会有定妆图的角色算进参考图。"""
+    counts = [len(plan_refs(sc, cast, limit, lambda n: n in sheets.ready)) for sc in todo]
     total = (estimate(model) or 0) * (len(todo) + len(sheets.draw)) + sum(ref_cost(model, k) for k in counts)
     return total, counts
 
 
-def plan_sheets(scenes: list[dict], sb: dict, sheet_dir: Path, limit: int, library: sr.Series | None) -> SheetPlan:
-    """这些分镜要用的定妆图里，哪些要画、哪些直接复用系列角色库里的。
-    全集只出现在 1 个画面的角色不新画定妆图（系列库里已有定妆图时仍直接复用）；
+def plan_sheets(scenes: list[dict], sb: dict, sheet_dir: Path, limit: int) -> SheetPlan:
+    """这些分镜要用的定妆图里，哪些要画。全集只出现在 1 个画面的角色不新画定妆图；
     已经有定妆图、外貌设定和画风都没改过的角色不用管；自己放进去的图（没有生成记录）不会重画。"""
     plan = SheetPlan()
     if not limit:
@@ -479,18 +454,12 @@ def plan_sheets(scenes: list[dict], sb: dict, sheet_dir: Path, limit: int, libra
     eligible = sheet_eligible(sb)
 
     def has_candidate(n: str) -> bool:
-        return (n in eligible or be.find_cast_image(sheet_dir, n) is not None
-                or bool(library and n in library.cast and library.sheet(n)))
+        return n in eligible or be.find_cast_image(sheet_dir, n) is not None
 
-    for n in dict.fromkeys(n for sc in scenes for n in plan_refs(sc, cast, limit, has_candidate, None)[0]):
+    for n in dict.fromkeys(n for sc in scenes for n in plan_refs(sc, cast, limit, has_candidate)):
         record = made.get(n) if isinstance(made.get(n), dict) else None
         has_local = be.find_cast_image(sheet_dir, n) is not None
         if has_local and not (record and (record.get("look") != cast[n] or record.get("style") != style)):
-            plan.ready.add(n)
-            continue
-        # 本地还没有定妆图时，库里有就直接复用；否则只给全集出场 ≥ 2 次的角色新画定妆图
-        if not has_local and library and n in library.cast and library.sheet(n):
-            plan.reuse.append(n)
             plan.ready.add(n)
         elif n in eligible:
             plan.draw.append(n)
@@ -500,34 +469,16 @@ def plan_sheets(scenes: list[dict], sb: dict, sheet_dir: Path, limit: int, libra
     return plan
 
 
-def order_jobs(jobs: list[Job], sb: dict, no_refs: bool = False) -> list[Job]:
-    """上一格也在这次生成的画面，要等上一格画完才能拿它当参考图。按依赖的层数排队：先画不依赖别的图的，
-    再画依赖它们的。线程池按队列顺序取任务，要等的那张一定已经开始画或者画完了，不会互相卡死。"""
-    index = {sc["id"]: i for i, sc in enumerate(sb["scenes"])}
-    by_id = {sc["id"]: sc for sc in sb["scenes"]}
-    depth: dict[tuple[str, str], int] = {}
-    for job in sorted(jobs, key=lambda j: index[j.scene["id"]]):  # follow 只会指向前面的画面
-        uses_refs = not no_refs and ref_limit(job.provider.model) > 0
-        src = (be.follow_source(by_id, job.scene) or "") if uses_refs else ""
-        job.after = src if (str(job.dest), src) in depth else ""
-        depth[(str(job.dest), job.scene["id"])] = depth[(str(job.dest), src)] + 1 if job.after else 0
-    return sorted(jobs, key=lambda j: (depth[(str(j.dest), j.scene["id"])], index[j.scene["id"]]))
-
-
 def run_jobs(sheet_jobs: list[Job], scene_jobs: list[Job], sb: dict, args: argparse.Namespace) -> Outcome:
     """先画定妆图，再画分镜。"""
     style = sb.get("imageStyle") or ""
     negative = sb.get("negativePrompt", be.DEFAULT_NEGATIVE)
-    aspect = sb.get("aspect", "9:16")
-    size = GEN_SIZES[aspect]
     cast = sb.get("cast") or {}
-    by_id = {sc["id"]: sc for sc in sb["scenes"]}
-    no_refs = getattr(args, "no_refs", False)
+    use_refs = getattr(args, "refs", False)
     llm = llm_settings() if getattr(args, "auto_fix", False) and not args.compare else None
     lock = threading.Lock()
     out = Outcome()
     stopped = out.stopped  # 只停出问题的平台，其他平台照常
-    finished = {(str(j.dest), j.scene["id"]): threading.Event() for j in scene_jobs}
     progress = [0, 0]  # 这一轮已经结束的张数、这一轮的总张数
 
     def call(provider: Provider, prompt: str, dims: tuple[int, int], refs: list[str]) -> bytes:
@@ -546,18 +497,15 @@ def run_jobs(sheet_jobs: list[Job], scene_jobs: list[Job], sb: dict, args: argpa
 
     def draw_scene(job: Job, tag: str) -> Path:
         sc = job.scene
-        limit = 0 if no_refs else ref_limit(job.provider.model)
+        limit = ref_limit(job.provider.model) if use_refs else 0
         sheet_dir = job.dest / be.CAST_DIR
-        src = be.follow_source(by_id, sc)
-        follow_file = be.image_file(job.dest, src) if src and limit else None
-        names, follow = plan_refs(sc, cast, limit, lambda n: be.find_cast_image(sheet_dir, n) is not None,
-                                  src if follow_file else None)
-        uris = [ref_uri(be.find_cast_image(sheet_dir, n)) for n in names] + ([ref_uri(follow_file)] if follow else [])
-        job.refs = names + ([follow] if follow else [])
+        names = plan_refs(sc, cast, limit, lambda n: be.find_cast_image(sheet_dir, n) is not None)
+        uris = [ref_uri(be.find_cast_image(sheet_dir, n)) for n in names]
+        job.refs = names
 
         def attempt(text: str) -> Path:
-            full = compose(sc, text, cast, names, bool(follow), style, aspect)
-            return save_image(call(job.provider, full, size, uris), job.dest, sc["id"], args.keep_png)
+            full = compose(sc, text, cast, names, style)
+            return save_image(call(job.provider, full, GEN_SIZE, uris), job.dest, sc["id"], args.keep_png)
 
         prompt_text = sc.get("prompt", "")
         try:
@@ -585,42 +533,35 @@ def run_jobs(sheet_jobs: list[Job], scene_jobs: list[Job], sb: dict, args: argpa
         print(f"  [{progress[0]}/{progress[1]}] {text}")
 
     def work(job: Job) -> None:
-        key = (str(job.dest), job.scene["id"])
+        if job.provider.key in stopped:
+            return
+        tag = f"{job.provider.model} " if len(args.providers) > 1 else ""
+        name = f"{tag}定妆图 {job.sheet}" if job.sheet else f"{tag}{job.scene['id']}"
+        started = time.time()
         try:
-            if job.after:
-                finished[(str(job.dest), job.after)].wait()
-            if job.provider.key in stopped:
-                return
-            tag = f"{job.provider.model} " if len(args.providers) > 1 else ""
-            name = f"{tag}定妆图 {job.sheet}" if job.sheet else f"{tag}{job.scene['id']}"
-            started = time.time()
-            try:
-                path = draw_sheet(job) if job.sheet else draw_scene(job, tag)
-            except ApiError as err:
-                if err.fatal:
-                    with lock:
-                        if job.provider.key not in stopped:
-                            stopped[job.provider.key] = str(err)
-                            if args.compare:
-                                print(f"  {LABELS[job.provider.key]}不可用，这个平台的图先不出了：{err}")
-                    return
+            path = draw_sheet(job) if job.sheet else draw_scene(job, tag)
+        except ApiError as err:
+            if err.fatal:
                 with lock:
-                    out.failed.append((job, str(err)))
-                    report(f"{name} 失败：{err}")
-                return
-            except Exception as err:  # 单张图的意外错误不能让整批任务中断
-                with lock:
-                    out.failed.append((job, f"{type(err).__name__}: {err}"))
-                    report(f"{name} 失败：{type(err).__name__}: {err}")
+                    if job.provider.key not in stopped:
+                        stopped[job.provider.key] = str(err)
+                        if args.compare:
+                            print(f"  {LABELS[job.provider.key]}不可用，这个平台的图先不出了：{err}")
                 return
             with lock:
-                out.done.append((job, path))
-                visual = "" if job.sheet else f" · {job.scene.get('visual', '')}"
-                refs = f" · 参考 {'、'.join(job.refs)}" if job.refs else ""
-                report(f"{name} 完成{visual}{refs}（{time.time() - started:.0f} 秒）")
-        finally:
-            if not job.sheet and key in finished:
-                finished[key].set()
+                out.failed.append((job, str(err)))
+                report(f"{name} 失败：{err}")
+            return
+        except Exception as err:  # 单张图的意外错误不能让整批任务中断
+            with lock:
+                out.failed.append((job, f"{type(err).__name__}: {err}"))
+                report(f"{name} 失败：{type(err).__name__}: {err}")
+            return
+        with lock:
+            out.done.append((job, path))
+            visual = "" if job.sheet else f" · {job.scene.get('visual', '')}"
+            refs = f" · 参考 {'、'.join(job.refs)}" if job.refs else ""
+            report(f"{name} 完成{visual}{refs}（{time.time() - started:.0f} 秒）")
 
     for jobs, title in ((sheet_jobs, "先画角色定妆图"), (scene_jobs, "开始出图")):
         if not jobs or (stopped and not args.compare):
@@ -669,65 +610,51 @@ def dry_run_provider(args: argparse.Namespace) -> Provider | None:
     return found.get(key) if key else None
 
 
-def show_dry_run(sb: dict, scenes: list[dict], ep_dir: Path, args: argparse.Namespace,
-                 library: sr.Series | None = None) -> None:
+def show_dry_run(sb: dict, scenes: list[dict], ep_dir: Path, args: argparse.Namespace) -> None:
     style = sb.get("imageStyle") or ""
-    aspect = sb.get("aspect", "9:16")
     cast = sb.get("cast") or {}
-    by_id = {sc["id"]: sc for sc in sb["scenes"]}
     dest = ep_dir / "images"
-    no_refs = getattr(args, "no_refs", False)
-    provider = None if no_refs else dry_run_provider(args)
+    provider = dry_run_provider(args) if getattr(args, "refs", False) else None
     limit = ref_limit(provider.model) if provider else 0
     if not style.strip():
         print(f"注意：还没有画风（imageStyle 是空的），真正出图前要补上：npm run storyboard -- {args.episode} --style")
-    if any(sc.get("cast") or sc.get("follow") for sc in scenes):
+    if any(sc.get("cast") for sc in scenes):
         if limit:
             print(f"按 {provider.label} 显示参考图（每次最多 {limit} 张）")
         else:
-            reason = ("长卷模式" if be.is_scroll(sb) else "--no-refs") if no_refs else (
-                f"{provider.label}不支持参考图" if provider else "没确定用哪个生图平台")
+            reason = ("没加 --refs" if not getattr(args, "refs", False) else
+                      f"{provider.label}不支持参考图" if provider else "没确定用哪个生图平台")
             print(f"{reason}：不带参考图，角色外貌写进提示词")
-    sheets = plan_sheets(scenes, sb, dest / be.CAST_DIR, limit, library)
-    for n in sheets.reuse:
-        print(f"定妆图 · {n}：直接用系列「{library.name}」角色库里的")
+    sheets = plan_sheets(scenes, sb, dest / be.CAST_DIR, limit)
     for n in sheets.draw:
         print(f"定妆图 · {n}\n  {be.cast_sheet_prompt(n, cast[n], style)}")
-    in_run = {sc["id"] for sc in scenes}
     for sc in scenes:
-        names, follow = planned_refs(sc, cast, limit, by_id, dest, in_run, sheets.ready)
-        refs = [f"{n}（定妆图）" for n in names] + ([f"{follow}（上一格）"] if follow else [])
-        print(f"{sc['id']} · {sc.get('visual', '')}" + (f"\n  参考图：{'、'.join(refs)}" if refs else ""))
-        print(f"  {compose(sc, sc.get('prompt', ''), cast, names, bool(follow), style, aspect)}")
-    print(f"共 {len(scenes)} 张" + (f"，另有 {len(sheets.draw)} 张定妆图" if sheets.draw else "")
-          + (f"，{len(sheets.reuse)} 张定妆图用角色库里的" if sheets.reuse else "") + "（未调用接口）")
+        names = plan_refs(sc, cast, limit, lambda n: n in sheets.ready)
+        print(f"{sc['id']} · {sc.get('visual', '')}" + (f"\n  参考图：{'、'.join(f'{n}（定妆图）' for n in names)}" if names else ""))
+        print(f"  {compose(sc, sc.get('prompt', ''), cast, names, style)}")
+    print(f"共 {len(scenes)} 张" + (f"，另有 {len(sheets.draw)} 张定妆图" if sheets.draw else "") + "（未调用接口）")
 
 
 def run(args: argparse.Namespace) -> dict:
     """出图主流程，返回结果汇总。一键生成（make_video.py）也调用这里。"""
     load_env(be.ROOT)
-    if args.compare and not args.only and not args.pilot:
-        args.pilot = 4
     ep_dir = be.EPISODES_DIR / args.episode
     sb_path = ep_dir / "storyboard.json"
     if not sb_path.exists():
         be.die(f"还没有 {be.rel(sb_path)}：请先运行 npm run storyboard -- {args.episode} 或 npm run voice -- {args.episode}")
     sb = be.load_storyboard(sb_path)
     be.validate(sb)
-    if be.is_scroll(sb):  # 长卷模式不画定妆图、不带参考图，省钱；角色外貌用文字写进提示词
-        args.no_refs = True
-    result: dict = {"done": 0, "failed": [], "fixed": [], "cost": 0.0, "spent": 0.0, "sheets": 0, "reused": []}
+    result: dict = {"done": 0, "failed": [], "fixed": [], "cost": 0.0, "spent": 0.0, "sheets": 0}
     cast = sb.get("cast") or {}
     style = sb.get("imageStyle") or ""
-    no_refs = getattr(args, "no_refs", False)
-    library = sr.of_storyboard(sb)
+    use_refs = getattr(args, "refs", False)
 
     scenes = select_scenes(sb, ep_dir, args.episode, args)
     if not scenes:
         print("没有需要生成的图片（已有图片的分镜会跳过；要重画请用 --only 或 --force）")
         return result
     if args.dry_run:
-        show_dry_run(sb, scenes, ep_dir, args, library)
+        show_dry_run(sb, scenes, ep_dir, args)
         return result
     if not style.strip():
         be.die(f"还没有画风：storyboard.json 里的 imageStyle 是空的，各张图会画得五花八门。"
@@ -735,15 +662,14 @@ def run(args: argparse.Namespace) -> dict:
 
     providers = pick_providers(args)
     args.providers = providers
-    by_id = {sc["id"]: sc for sc in sb["scenes"]}
     batches = []
     for p in providers:
         dest = ep_dir / "compare" / compare_dir_name(p.model) if args.compare else ep_dir / "images"
         todo = scenes
         if args.compare and not (args.only or args.force):
             todo = [sc for sc in scenes if not any((dest / f"{sc['id']}{ext}").exists() for ext in be.IMAGE_EXTS)]
-        limit = 0 if no_refs else ref_limit(p.model)
-        batches.append((p, dest, todo, plan_sheets(todo, sb, dest / be.CAST_DIR, limit, library), limit))
+        limit = ref_limit(p.model) if use_refs else 0
+        batches.append((p, dest, todo, plan_sheets(todo, sb, dest / be.CAST_DIR, limit), limit))
     cost = 0.0
     for p, dest, todo, sheets, limit in batches:
         if not todo:
@@ -751,15 +677,14 @@ def run(args: argparse.Namespace) -> dict:
             continue
         yuan = estimate(p.model)
         n = len(todo)
-        total, counts = plan_cost(p.model, todo, sheets, cast, limit, by_id, dest)
+        total, counts = plan_cost(p.model, todo, sheets, cast, limit)
         cost += total
         note = f"，约 {total:.2f} 元" if yuan else "，单价未知"
         ids = ", ".join(sc["id"] for sc in todo[:12]) + (" 等" if n > 12 else "")
         extra = f"，先画 {len(sheets.draw)} 张角色定妆图（{'、'.join(sheets.draw)}）" if sheets.draw else ""
-        reuse = f"，{'、'.join(sheets.reuse)} 直接用系列角色库里的定妆图" if sheets.reuse else ""
         refs = f"，共带 {sum(counts)} 张参考图" if sum(counts) else ""
-        print(f"{p.label}：生成 {n} 张（{ids}）{extra}{reuse}{refs}{note}")
-        if not limit and not no_refs and any(sc.get("cast") for sc in todo):
+        print(f"{p.label}：生成 {n} 张（{ids}）{extra}{refs}{note}")
+        if not limit and use_refs and any(sc.get("cast") for sc in todo):
             print(f"  {p.model} 不支持参考图，角色只用文字描述外貌，前后一致性会差一些"
                   "（Seedream、qwen-image-3.0 等模型支持参考图）")
     if args.compare and not any(todo for _, _, todo, _, _ in batches):
@@ -792,14 +717,9 @@ def run(args: argparse.Namespace) -> dict:
         if args.compare:
             dest.mkdir(parents=True, exist_ok=True)
             be.write_json(dest / "_info.json", {"provider": p.key, "model": p.model})
-        if sheets.reuse:
-            for n in sheets.reuse:
-                sr.copy_to_episode(library, n, dest / be.CAST_DIR, cast[n], style)
-            print(f"{'、'.join(sheets.reuse)} 的定妆图用系列「{library.name}」角色库里的（不花钱）")
-            result["reused"] = list(dict.fromkeys(result["reused"] + sheets.reuse))
         sheet_jobs += [Job(p, {"id": n}, dest / be.CAST_DIR, sheet=n) for n in sheets.draw]
         scene_jobs += [Job(p, sc, dest) for sc in todo]
-    out = run_jobs(sheet_jobs, order_jobs(scene_jobs, sb, no_refs), sb, args)
+    out = run_jobs(sheet_jobs, scene_jobs, sb, args)
 
     done = [(job, path) for job, path in out.done if not job.sheet]
     failed = [(job, reason) for job, reason in out.failed if not job.sheet]
@@ -812,12 +732,6 @@ def run(args: argparse.Namespace) -> dict:
               f"{', '.join(sorted(out.fixed))}")
     sheet_done = [(job, path) for job, path in out.done if job.sheet]
     update_sheet_manifest(sheet_done, cast, style)
-    if sheet_done and library and not args.compare:
-        saved = sr.record_sheets(library, args.episode, cast,
-                                 [(job.sheet, path, {"provider": job.provider.key, "model": job.provider.model})
-                                  for job, path in sheet_done])
-        if saved:
-            print(f"已自动存入系列「{library.name}」角色库：{'、'.join(saved)}")
     if done and not args.compare:
         update_manifest(ep_dir, done)
     if out.stopped and not args.compare:
@@ -838,11 +752,11 @@ def run(args: argparse.Namespace) -> dict:
         print("失败的分镜可以修改 storyboard.json 里的提示词后，用 --only 重新生成：")
         print(f"  npm run images -- {args.episode} --only {','.join(failed_ids)}")
         if any(job.refs for job, _ in failed):
-            print("  如果报错和参考图有关，可以加 --no-refs，改成只用文字描述人物")
+            print("  如果报错和参考图有关，可以去掉 --refs，改成只用文字描述人物")
     if done and getattr(args, "rebuild", True):
         print("正在更新时间线…")
         be.build(args.episode, argparse.Namespace(script=None, redraft=False, voice=sb.get("voice", "zh-CN-YunxiNeural"),
-                                                  rate=sb.get("rate", "+0%"), aspect=sb.get("aspect", "9:16")), verbose=False)
+                                                  rate=sb.get("rate", "+0%")), verbose=False)
         print("下一步：npm run dev 预览（刷新浏览器即可看到新图片）")
     return result
 
@@ -854,19 +768,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="按 storyboard.json 调用生图 API 批量出图")
     parser.add_argument("episode", help="集数编号，例如 001")
     parser.add_argument("--provider", help="生图平台：bailian（阿里云百炼）或 ark（火山方舟），默认读 .env 的 IMAGE_PROVIDER")
-    parser.add_argument("--only", help="只生成这些分镜，逗号分隔，如 S07,S22（已有图片也会重画）")
-    parser.add_argument("--pilot", nargs="?", type=int, const=4, default=0, help="试画风：均匀挑几个分镜出图（默认 4 张）")
+    parser.add_argument("--only", help="只生成这些分镜，逗号分隔，如 S03,S07（已有图片也会重画）")
     parser.add_argument("--force", action="store_true", help="已有图片也重新生成")
     parser.add_argument("--compare", nargs="?", const=True, default=False, metavar="模型1,模型2",
-                        help="不写模型名时两个平台都出图；写模型名（逗号分隔）时对比这些模型。保存到 compare 文件夹并生成对比页")
+                        help=f"从整集均匀挑 {COMPARE_SAMPLES} 张，不写模型名时两个平台都出图；写模型名（逗号分隔）时对比这些模型。"
+                             "保存到 compare 文件夹并生成对比页")
     parser.add_argument("--yes", "-y", action="store_true", help="跳过费用确认")
     parser.add_argument("--dry-run", action="store_true", help="只列出要生成的图和提示词，不调用接口")
     parser.add_argument("--auto-fix", action="store_true", help="被内容审核拦下时，让大模型改写提示词后自动重试一次")
     parser.add_argument("--max-cost", type=float, help="费用上限（元），预计费用超过时直接停止")
     parser.add_argument("--workers", type=int, default=2, help="同时请求的数量（默认 2）")
     parser.add_argument("--keep-png", action="store_true", help="保留 PNG 原图（默认转成 JPEG 以减小体积）")
-    parser.add_argument("--no-refs", action="store_true",
-                        help="不带参考图（角色定妆图、上一格画面），角色外貌只用文字描述；Seedream 5.5 每张参考图另收 0.05 元")
+    parser.add_argument("--refs", action="store_true",
+                        help="带参考图：先给角色画定妆图，再作为参考图一起传给生图接口，人物前后更一致；"
+                             "Seedream 5.5 每张参考图另收 0.05 元")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9-]+", args.episode):
         be.die("集数编号只能包含字母、数字和 -（例如 001）")

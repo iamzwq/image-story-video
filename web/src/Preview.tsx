@@ -12,14 +12,10 @@ export const Preview: React.FC<{ episode: string; timeline: Timeline; version: s
   // 时间线文件变了（version 变）才换新的 props，避免轮询刷新时打断播放
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const inputProps = useMemo(() => ({ episode, timeline }), [episode, version]);
-  const portrait = timeline.height > timeline.width;
   return (
     <div
-      className="mx-auto w-full overflow-hidden rounded-base border-2 border-ink bg-black max-lg:max-w-92!"
-      style={{
-        aspectRatio: `${timeline.width} / ${timeline.height}`,
-        maxWidth: portrait ? `calc(66dvh * ${timeline.width} / ${timeline.height})` : undefined,
-      }}
+      className="w-full overflow-hidden rounded-base border-2 border-ink bg-black"
+      style={{ aspectRatio: `${timeline.width} / ${timeline.height}` }}
     >
       <Player
         key={version}

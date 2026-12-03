@@ -13,7 +13,7 @@
   .md 文案：先逐句配音，再按配音时长自动分组，生成一份分镜草稿。
 - 之后以 storyboard.json 为准：改台词、改分镜分组、写出图提示词都改这个文件，再重新运行本命令。
 - 配音按句缓存在 .cache/tts，只有改动过的句子才会重新合成。
-- .env 里设置了 DATA_DIR 时，texts/、public/episodes/、public/series/、out/ 都在那个文件夹里。
+- .env 里设置了 DATA_DIR 时，texts/、public/episodes/、out/ 都在那个文件夹里。
 """
 from __future__ import annotations
 
@@ -40,8 +40,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def data_dir() -> Path:
-    """放文案、各集素材、系列角色库和成片的文件夹：.env 里的 DATA_DIR（系统环境变量里有值时优先），
-    没设置就是项目文件夹。里面的结构和项目文件夹一样：texts/、public/episodes/、public/series/、out/。"""
+    """放文案、各集素材和成片的文件夹：.env 里的 DATA_DIR（系统环境变量里有值时优先），
+    没设置就是项目文件夹。里面的结构和项目文件夹一样：texts/、public/episodes/、out/。"""
     value = (os.environ.get("DATA_DIR") or "").strip() or read_env(ROOT).get("DATA_DIR", "")
     if not value:
         return ROOT
@@ -61,27 +61,21 @@ REGISTRY = ROOT / "src" / "episodes.json"
 SAMPLE_RATE = 24000
 CLIP_CACHE_VERSION = 1  # 改了 trim_silence 的裁剪规则就加一，让缓存里每句配音的时长重新计算
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
-MOTIONS = ("zoomIn", "panRight", "zoomOut", "panLeft", "panUp", "zoomIn", "panDown")
-SIZES = {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080), "3:4": (1080, 1440)}
-ASPECT_HINT = {"9:16": "竖版9:16构图", "16:9": "横版16:9构图", "1:1": "方形1:1构图", "3:4": "竖版3:4构图"}
+SIZE = (1920, 1080)  # 成片固定横屏 16:9
+ASPECT_HINT = "横版16:9构图"
 DEFAULT_PAUSES = {"line": 0.35, "scene": 0.5, "chapterBefore": 0.6, "chapterAfter": 0.6, "end": 1.5}
 TARGET_LUFS = -16.0  # loudnorm 的目标；动态模式下单声道配音实际约 -18，Remotion 输出双声道后成片约 -15 LUFS
 TRUE_PEAK = -3.0  # 给 AAC 编码的峰值过冲留余量，避免成片削波
-# 追加在大模型推荐的画风后面的构图要求：上方留给标题、下方留给字幕，图里不要有字
-STYLE_SUFFIX = "主体清晰、位于画面中部，画面上方和下方留出较简洁的空间，画面中不要出现任何文字、字母、题款、印章或水印"
-# 长卷模式用这个代替 STYLE_SUFFIX：每张图是一幅横向长卷中的一段，左右两侧要能和相邻的图羽化拼接
-SCROLL_STYLE_SUFFIX = ("满幅绘制的横幅全景，像从一幅连续长卷中截取的一段：平视略俯，地平线保持在画面上方约三分之一处，"
-                       "人物和主要景物集中在画面中部，画面左右两侧是开阔的旷野、远山、河水和薄雾，景物自然延伸出画面边缘；"
-                       "整幅画面连续完整，不要边框、不要分格、不要拼贴、不要留白纸边，画面中不要出现任何文字、字母、题款、印章或水印")
-SCROLL_ASPECT = "16:9"  # 长卷模式固定横屏
-SCROLL_SEGMENT = 30.0  # 长卷模式不指定张数时，大约每这么多秒一段
+# 追加在大模型推荐的画风后面的构图要求：每张图是一幅横向长卷中的一段，左右两侧要能和相邻的图羽化拼接，图里不要有字
+STYLE_SUFFIX = ("满幅绘制的横幅全景，像从一幅连续长卷中截取的一段：平视略俯，地平线保持在画面上方约三分之一处，"
+                "人物和主要景物集中在画面中部，画面左右两侧是开阔的旷野、远山、河水和薄雾，景物自然延伸出画面边缘；"
+                "整幅画面连续完整，不要边框、不要分格、不要拼贴、不要留白纸边，画面中不要出现任何文字、字母、题款、印章或水印")
+SEGMENT_SECONDS = 30.0  # 不指定张数时，大约每这么多秒一张图
 # 负面提示词：只有支持它的生图接口（如千问生图）会用到，也可以粘贴到网页工具的「不希望出现」一栏
 DEFAULT_NEGATIVE = "文字，字母，水印，印章，签名，标志，边框，低画质，模糊，畸形的手"
 CAST_DIR = "cast"  # 角色定妆图放在 images/cast/ 里，文件名是角色名
 
-CAPTION_MAX = 15  # 每条字幕最多显示的字数（竖屏一行）
-SCENE_TARGET = 7.5  # 自动分镜：每个画面的目标时长（秒）
-SCENE_MAX = 12.0  # 自动分镜：单个画面最长时长（秒）
+CAPTION_MAX = 15  # 每条字幕最多显示的字数
 
 SECTION_WORDS = {"开场": "开场", "引言": "引言", "前言": "前言", "结尾": "结语", "结语": "结语", "总结": "总结", "尾声": "尾声"}
 HEADING_RE = re.compile(r"^(第[一二三四五六七八九十百零〇两\d]+(?:阶段|部分|章|节|集|回|篇|幕))\s*[：:、.．\s]\s*(.+)$")
@@ -565,36 +559,19 @@ def chapter_scene(n: int, unit: dict, texts: list[str]) -> dict:
     return {"id": f"C{n}", "type": "chapter", "kicker": unit["kicker"], "title": unit["title"], "lines": texts}
 
 
-def is_scroll(sb: dict) -> bool:
-    return sb.get("layout") == "scroll"
-
-
-def style_for_layout(style: str, scroll: bool) -> str:
-    """把画风末尾的构图要求换成当前模式的：系列画风在长卷和普通模式的集之间共用时要换。"""
-    base = style.strip()
-    for suffix in (STYLE_SUFFIX, SCROLL_STYLE_SUFFIX):
-        if base.endswith(suffix):
-            base = base[:-len(suffix)].rstrip("，,。. ")
-            break
-    return f"{base}，{SCROLL_STYLE_SUFFIX if scroll else STYLE_SUFFIX}" if base else ""
-
-
-def scroll_count(sections: list[list[float]]) -> int:
-    """长卷模式整集分几段：大约每 SCROLL_SEGMENT 秒一段，开场和每一章至少 1 段，每段至少一句。"""
-    want = round(sum(sum(s) for s in sections) / SCROLL_SEGMENT)
+def auto_image_count(sections: list[list[float]]) -> int:
+    """不指定张数时整集用几张图：大约每 SEGMENT_SECONDS 秒一张，开场和每一章至少 1 张，每张至少一句。"""
+    want = round(sum(sum(s) for s in sections) / SEGMENT_SECONDS)
     return min(sum(len(s) for s in sections), max(len(sections), want))
 
 
-def new_storyboard(md_path: Path, voice: str, rate: str, aspect: str, scenes: list[dict],
+def new_storyboard(md_path: Path, voice: str, rate: str, scenes: list[dict],
                    pronunciation: dict[str, str] | None = None, cast: dict[str, str] | None = None,
-                   style: str | None = None, series: str | None = None, scroll: bool = False) -> dict:
+                   style: str | None = None) -> dict:
     title, subtitle = titles_from_filename(md_path)
     return {
         "title": title,
         "subtitle": subtitle,
-        **({"series": series} if series else {}),
-        **({"layout": "scroll"} if scroll else {}),
-        "aspect": SCROLL_ASPECT if scroll else aspect,
         "fps": 30,
         "voice": voice,
         "rate": rate,
@@ -608,21 +585,8 @@ def new_storyboard(md_path: Path, voice: str, rate: str, aspect: str, scenes: li
     }
 
 
-def time_groups(durations: list[float]) -> list[tuple[int, int]]:
-    """按配音时长把相邻的句子分组：凑够 SCENE_TARGET 秒就换画面，尽量不超过 SCENE_MAX 秒。
-    返回 [(起, 止)]，句子编号从 1 开始、包含两端。"""
-    groups, start, dur = [], 1, 0.0
-    for i, d in enumerate(durations, 1):
-        if i > start and (dur >= SCENE_TARGET or dur + d > SCENE_MAX):
-            groups.append((start, i - 1))
-            start, dur = i, 0.0
-        dur += d + DEFAULT_PAUSES["line"]
-    groups.append((start, len(durations)))
-    return groups
-
-
 def even_groups(durations: list[float], count: int) -> list[tuple[int, int]]:
-    """把相邻的句子按顺序正好分成 count 组，各组时长尽量接近。返回格式同 time_groups。"""
+    """把相邻的句子按顺序正好分成 count 组，各组时长尽量接近。返回 [(起, 止)]，句子编号从 1 开始、包含两端。"""
     ends, total = [], 0.0
     for d in durations:
         total += d
@@ -656,8 +620,7 @@ def allocate_images(total: int, sections: list[list[float]]) -> list[int]:
     return counts
 
 
-def make_draft(episode: str, md_path: Path, voice: str, rate: str, aspect: str, image_count: int | None = None,
-               scroll: bool = False) -> dict:
+def make_draft(episode: str, md_path: Path, voice: str, rate: str, image_count: int | None = None) -> dict:
     pieces = script_pieces(md_path)
     texts = [t for _, ts in pieces for t in ts]
     synth_all(texts, voice, rate)
@@ -671,9 +634,7 @@ def make_draft(episode: str, md_path: Path, voice: str, rate: str, aspect: str, 
         else:
             sections[-1][1].extend((t, line_duration(t, voice, rate)) for t in texts)
     spans = [[d for _, d in lines] for _, lines in sections if lines]
-    if scroll and not image_count:
-        image_count = scroll_count(spans)
-    counts = iter(allocate_images(image_count, spans) if image_count else [])
+    counts = iter(allocate_images(image_count or auto_image_count(spans), spans))
 
     scenes: list[dict] = []
     n_img = n_ch = 0
@@ -683,11 +644,10 @@ def make_draft(episode: str, md_path: Path, voice: str, rate: str, aspect: str, 
             scenes.append(chapter_scene(n_ch, *chapter))
         if not lines:
             continue
-        durations = [d for _, d in lines]
-        for a, b in even_groups(durations, next(counts)) if image_count else time_groups(durations):
+        for a, b in even_groups([d for _, d in lines], next(counts)):
             n_img += 1
             scenes.append({"id": f"S{n_img:02d}", "visual": "", "prompt": "", "lines": [t for t, _ in lines[a - 1:b]]})
-    return new_storyboard(md_path, voice, rate, aspect, scenes, scroll=scroll)
+    return new_storyboard(md_path, voice, rate, scenes)
 
 
 # ---------------------------------------------------------------- 构建
@@ -780,15 +740,6 @@ def validate(sb: dict) -> None:
         seen.add(sid)
         if not isinstance(sc.get("lines", []), list):
             die(f"{sid} 的 lines 必须是数组")
-    for sc in scenes:
-        if sc.get("reuse") and sc["reuse"] not in seen:
-            die(f"{sc['id']} 复用的分镜 {sc['reuse']} 不存在")
-    if sb.get("aspect", "9:16") not in SIZES:
-        die(f"aspect 只支持 {', '.join(SIZES)}")
-    if sb.get("layout") not in (None, "scroll"):
-        die('layout 只能是 "scroll"（长卷模式）；普通模式就删掉这一项')
-    if is_scroll(sb) and sb.get("aspect") != SCROLL_ASPECT:
-        die(f'长卷模式（"layout": "scroll"）的 aspect 只能是 "{SCROLL_ASPECT}"')
     cast = sb.get("cast") or {}
     if not isinstance(cast, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, str)
                                              for k, v in cast.items()):
@@ -798,9 +749,6 @@ def validate(sb: dict) -> None:
         other = stems.setdefault(cast_filename(name), name)
         if other != name:
             die(f"角色名「{name}」和「{other}」去掉空格、符号后相同，定妆图会重名，请改掉一个")
-    if not isinstance(sb.get("series", ""), str):
-        die('series（所属系列）应该是系列名，例如 "中国历史"；不属于系列就删掉这一项')
-    earlier: set[str] = set()
     for sc in scenes:
         names = sc.get("cast", [])
         if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
@@ -808,10 +756,6 @@ def validate(sb: dict) -> None:
         unknown = [n for n in names if n not in cast]
         if unknown:
             die(f"{sc['id']} 的 cast 里有角色表没有的角色：{'、'.join(unknown)}（角色表是 storyboard.json 开头的 cast）")
-        if sc.get("follow") and sc["follow"] not in earlier:
-            die(f"{sc['id']} 的 follow 要写它前面某个画面的编号（不能是章节卡），现在是 {sc['follow']!r}")
-        if sc.get("type") != "chapter":
-            earlier.add(sc["id"])
 
 
 def check_drift(md_path: Path, sb: dict) -> None:
@@ -851,24 +795,19 @@ def find_cast_image(folder: Path, name: str) -> Path | None:
     return image_file(folder, cast_filename(name))
 
 
-def follow_source(by_id: dict[str, dict], sc: dict) -> str | None:
-    """follow 指向的画面实际用的是哪张图：指向复用别的图的分镜时，就是被复用的那张。"""
-    target = by_id.get(sc.get("follow") or "")
-    return (target.get("reuse") or target["id"]) if target else None
-
-
 def cast_sheet_prompt(name: str, look: str, style: str) -> str:
     figure = (f"人物定妆图：{name}，{look.strip().rstrip('，。,. ')}。单人全身像，正面站立，神态平静，"
               "完整展示发型、服饰和配饰，纯浅灰色背景，没有其他人物和场景")
-    return "，".join(p for p in (figure, style.strip().rstrip("，。,. ")) if p)
+    # 画风末尾的长卷构图要求是给分镜用的，定妆图不要
+    return "，".join(p for p in (figure, style.strip().removesuffix(STYLE_SUFFIX).rstrip("，。,. ")) if p)
 
 
-def scene_prompt(text: str, looks: list[tuple[str, str]], style: str, aspect: str) -> str:
+def scene_prompt(text: str, looks: list[tuple[str, str]], style: str) -> str:
     """出图提示词：画面描述 + 需要用文字说明外貌的角色 + 统一画风 + 构图比例。"""
     def clean(s: str) -> str:
         return s.strip().rstrip("，。,. ")
 
-    tail = [p for p in (clean(style), ASPECT_HINT.get(aspect, "")) if p]
+    tail = [p for p in (clean(style), ASPECT_HINT) if p]
     if not looks:
         return "，".join(p for p in [clean(text), *tail] if p)
     described = "；".join(f"{name}：{look.strip().rstrip('，。,.；; ')}" for name, look in looks)
@@ -962,8 +901,7 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
         if sb_path.exists():
             shutil.copyfile(sb_path, ep_dir / "storyboard.bak.json")
             print("旧分镜已备份为 storyboard.bak.json")
-        draft = make_draft(episode, md_path, args.voice, args.rate, args.aspect, getattr(args, "images", None),
-                           getattr(args, "scroll", False))
+        draft = make_draft(episode, md_path, args.voice, args.rate, getattr(args, "images", None))
         write_json(sb_path, draft)
         print(f"已根据 {md_path.name} 生成分镜草稿：{rel(sb_path)}"
               "（画风 imageStyle 和每个分镜的 visual、prompt 待填写，可用 npm run storyboard 让 AI 来写）")
@@ -977,11 +915,9 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
     rate = sb.get("rate", "+0%")
     pauses = {**DEFAULT_PAUSES, **(sb.get("pauses") or {})}
     pron = sb.get("pronunciation") or {}
-    aspect = sb.get("aspect", "9:16")
-    width, height = SIZES[aspect]
+    width, height = SIZE
     fps = int(sb.get("fps", 30))
     style = sb.get("imageStyle") or ""
-    scroll = is_scroll(sb)
 
     narr: dict[str, tuple[str, list[int]]] = {}
     for sc in sb["scenes"]:
@@ -1006,7 +942,6 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
     captions: list[dict] = []
     lines_out: list[dict] = []
     chapter_label = None
-    n_image = 0
     for si, sc in enumerate(sb["scenes"]):
         is_chapter = sc.get("type") == "chapter"
         start = now()
@@ -1033,16 +968,12 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
         else:
             if not sc.get("lines"):
                 silence(float(sc.get("hold", 2.0)))
-            source_id = sc.get("reuse") or sc["id"]
             scenes_out.append({
                 "id": sc["id"], "type": "image", "start": round(start, 3),
-                "image": find_image(ep_dir, episode, source_id),
-                "source": source_id,
+                "image": find_image(ep_dir, episode, sc["id"]),
                 "visual": sc.get("visual", ""),
-                "motion": sc.get("motion") or MOTIONS[n_image % len(MOTIONS)],
                 "chapter": chapter_label,
             })
-            n_image += 1
     silence(pauses["end"])
     total = now()
     for i, s in enumerate(scenes_out):
@@ -1097,7 +1028,6 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
     timeline = {
         "version": 1, "episode": episode,
         "title": sb.get("title", ""), "subtitle": sb.get("subtitle", ""),
-        **({"layout": "scroll"} if scroll else {}),
         "width": width, "height": height, "fps": fps, "duration": round(total, 3),
         "audio": f"episodes/{episode}/narration.wav", "bgm": bgm,
         "scenes": scenes_out, "captions": captions, "lines": lines_out,
@@ -1112,7 +1042,7 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
     durations = {s["id"]: s["end"] - s["start"] for s in scenes_out}
     by_id = {sc["id"]: sc for sc in sb["scenes"]}
     image_scenes = [sc for sc in sb["scenes"] if sc.get("type") != "chapter"]
-    need = [sc for sc in image_scenes if not sc.get("reuse")]
+    need = image_scenes
     have = [sc for sc in need if find_image(ep_dir, episode, sc["id"])]
     warnings: list[str] = []
     for sc in have:
@@ -1121,7 +1051,7 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
         if size:
             ratio = (size[0] / size[1]) / (width / height)
             if abs(ratio - 1) > 0.15:
-                warnings.append(f"{sc['id']} 图片比例 {size[0]}x{size[1]} 与视频 {aspect} 差别较大，会被明显裁切")
+                warnings.append(f"{sc['id']} 图片比例 {size[0]}x{size[1]} 不是 16:9，拼进长卷时会被明显裁切")
             elif min(size) < 0.6 * min(width, height):
                 warnings.append(f"{sc['id']} 图片分辨率 {size[0]}x{size[1]} 偏低，画面可能发糊")
     negative = sb.get("negativePrompt", DEFAULT_NEGATIVE)
@@ -1133,52 +1063,41 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
         "> 本文件由 `npm run voice -- " + episode + "` 自动生成，修改提示词请改 storyboard.json。",
         "",
         f"- 进度：需要 {len(need)} 张图，已有 {len(have)} 张，还差 {len(need) - len(have)} 张",
-        *([f"- 系列：{sb['series']}（角色库在 `{rel(ASSET_DIR / 'series' / sb['series'])}/`，库里已有定妆图的角色"
-           "出图时直接复用，新角色画完定妆图后自动存入）"] if sb.get("series") else []),
-        f"- 画面比例：{aspect}（建议 {width}×{height} 或更高分辨率）"
-        + ("；长卷模式：各张图按顺序从左到右拼成一幅长卷，相邻两张的左右边缘会羽化融合" if scroll else ""),
+        f"- 画面：横版 16:9（建议 {width}×{height} 或更高分辨率），各张图按顺序从左到右拼成一幅长卷，相邻两张的左右边缘会羽化融合",
         f"- 统一画风（已拼在每条提示词末尾）：{style}" if style.strip() else
         f"- 统一画风：还没有（imageStyle 是空的），运行 `npm run storyboard -- {episode} --style` 让大模型按内容推荐，或者自己填写",
         f"- 负面提示词（工具有「不希望出现」一栏时填写）：{negative}",
         f"- 自动出图：配置好 .env 后运行 `npm run images -- {episode}`，图片会自动命名并放进 images 文件夹",
         f"- 手动出图：按分镜编号命名（如 S01.png），放进 `{rel(ep_dir / 'images')}/`，再重新运行 `npm run voice -- {episode}`",
-        "- 建议先出 3–5 张试画风，满意后再批量出；图里不要有文字，字幕和标题由视频程序叠加",
+        "- 图里不要有文字，字幕和标题由视频程序叠加",
         "",
     ]
     if cast:
-        intro = ("长卷模式不画定妆图、不带参考图，角色外貌已经用文字写进每条提示词。" if scroll else
-                 f"自动出图时，会先给每个角色画一张定妆图，放在 `{rel(cast_dir)}/`；"
-                 "之后有这个角色的画面，都会把定妆图作为参考图，让人物前后长得一样。"
-                 "手动出图时，如果工具支持上传参考图（垫图），把对应的定妆图一起传上去。")
-        md += ["## 角色表", "", intro, ""]
+        md += [
+            "## 角色表",
+            "",
+            ("出图时默认不画定妆图，角色外貌用文字写进每条提示词。想让人物前后更一致，出图时加 `--refs`"
+             f"（网页上勾选「带参考图」）：先给出场 2 个及以上画面的角色各画一张定妆图，放在 `{rel(cast_dir)}/`，"
+             "再作为参考图和提示词一起传给生图接口。手动出图时，如果工具支持上传参考图（垫图），也可以把定妆图一起传上去。"),
+            "",
+        ]
         for name, look in cast.items():
-            if scroll:
-                md += [f"- {name}：{look}"]
-                continue
             sheet = find_cast_image(cast_dir, name)
             md += [f"### {name} · {f'定妆图 {CAST_DIR}/{sheet.name}' if sheet else '还没有定妆图'}", "",
                    "```text", cast_sheet_prompt(name, look, style), "```", ""]
-        if scroll:
-            md.append("")
     for sc in image_scenes:
         dur = durations.get(sc["id"], 0)
         lines_text = "".join(sc.get("lines", []))
-        if sc.get("reuse"):
-            md += [f"## {sc['id']} · {dur:.1f} 秒 · 复用 {sc['reuse']} 的图片（无需出图）", ""]
-            continue
         status = "已有图片" if find_image(ep_dir, episode, sc["id"]) else "待出图"
         names = [n for n in dict.fromkeys(sc.get("cast", [])) if n in cast]
-        refs = [f"角色：{'、'.join(names)}"] if names else []
-        if sc.get("follow") and not scroll:
-            refs.append(f"延续 {sc['follow']} 的场景（出图时把它也作为参考图）")
         md += [
             f"## {sc['id']} · {dur:.1f} 秒 · {sc.get('visual') or '（画面待定）'} · {status}",
             "",
             f"> 台词：{lines_text}",
             "",
-            *([" ｜ ".join(refs), ""] if refs else []),
+            *([f"角色：{'、'.join(names)}", ""] if names else []),
             "```text",
-            scene_prompt(sc.get("prompt", ""), [(n, cast[n]) for n in names], style, aspect),
+            scene_prompt(sc.get("prompt", ""), [(n, cast[n]) for n in names], style),
             "```",
             "",
         ]
@@ -1192,20 +1111,14 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
     if verbose:
         print()
         print(f"分镜时长（共 {len(scenes_out)} 段）：")
-        image_secs = [s["end"] - s["start"] for s in scenes_out if s["type"] == "image"]
-        # 用 --images 减少张数时每张图本来就停得久，只提示明显比平均长的；长卷模式每段本来就长，不提示
-        too_long = max(14.0, 1.6 * sum(image_secs) / len(image_secs)) if image_secs else 14.0
-        if scroll:
-            too_long = float("inf")
         for s in scenes_out:
             d = s["end"] - s["start"]
             if s["type"] == "chapter":
                 print(f"  {s['id']:<4} {d:5.1f}s  [章节] {s['kicker']} {s['title']}")
                 continue
             sc = by_id[s["id"]]
-            tag = f"复用{sc['reuse']}" if sc.get("reuse") else ("代图" if s["id"] in filled else ("有图" if s["image"] else "缺图"))
-            flag = "  <- 偏长，考虑拆分" if d > too_long else ("  <- 偏短" if d < 2.5 else "")
-            print(f"  {s['id']:<4} {d:5.1f}s  [{tag}] {(sc.get('visual') or ''.join(sc.get('lines', []))[:18])}{flag}")
+            tag = "代图" if s["id"] in filled else ("有图" if s["image"] else "缺图")
+            print(f"  {s['id']:<4} {d:5.1f}s  [{tag}] {(sc.get('visual') or ''.join(sc.get('lines', []))[:18])}")
     for w in warnings:
         print(f"注意：{w}")
     no_prompt = [sc["id"] for sc in need if not (sc.get("prompt") or "").strip()]
@@ -1246,10 +1159,7 @@ def main() -> None:
     parser.add_argument("--redraft", action="store_true", help="按文案重新生成分镜草稿（覆盖 storyboard.json，旧文件备份）")
     parser.add_argument("--voice", default="zh-CN-YunxiNeural", help="生成新草稿时使用的音色")
     parser.add_argument("--rate", default="+5%", help="生成新草稿时使用的语速，如 +5%% 或 -10%%")
-    parser.add_argument("--aspect", default="9:16", choices=sorted(SIZES), help="生成新草稿时使用的画面比例")
-    parser.add_argument("--images", type=int, help="生成新草稿时，整集只用这么多张图（不加就每 5–10 秒一张）")
-    parser.add_argument("--scroll", action="store_true",
-                        help="生成新草稿时用长卷模式：16:9 横屏，各张图从左到右拼成一幅长卷，不指定张数时约每 30 秒一张")
+    parser.add_argument("--images", type=int, help="生成新草稿时，整集只用这么多张图（不加就约每 30 秒一张）")
     parser.add_argument("--fill-missing", action="store_true",
                         help="没有图片的分镜暂用相邻画面的图片（导出前用，和 npm run make 导出时一样）")
     args = parser.parse_args()

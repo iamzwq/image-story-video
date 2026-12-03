@@ -1,4 +1,4 @@
-import type { Motion, Stage, StoryboardOptions } from "./api";
+import type { Stage, StoryboardOptions } from "./api";
 import type { Tone } from "./components/ui";
 
 export const VOICES = [
@@ -15,22 +15,6 @@ export const RATES = ["-10%", "-5%", "+0%", "+5%", "+10%", "+15%", "+20%"];
 export const rateLabel = (rate: string) =>
   rate === "+0%" ? "正常语速" : rate === "+5%" ? "+5%（默认，稍快）" : rate.startsWith("-") ? `${rate}（慢一点）` : rate;
 
-export const ASPECTS = [
-  { id: "9:16", label: "竖屏 9:16", note: "抖音、视频号、小红书" },
-  { id: "16:9", label: "横屏 16:9", note: "B 站、西瓜视频" },
-  { id: "3:4", label: "竖屏 3:4", note: "" },
-  { id: "1:1", label: "方形 1:1", note: "" },
-];
-
-export const MOTIONS: { id: Motion; label: string }[] = [
-  { id: "zoomIn", label: "推近" },
-  { id: "zoomOut", label: "拉远" },
-  { id: "panLeft", label: "左移" },
-  { id: "panRight", label: "右移" },
-  { id: "panUp", label: "上移" },
-  { id: "panDown", label: "下移" },
-];
-
 export const STAGES: Record<Stage, { label: string; tone: Tone }> = {
   script: { label: "待写分镜", tone: "muted" },
   draft: { label: "分镜草稿", tone: "warn" },
@@ -42,10 +26,7 @@ export const STAGES: Record<Stage, { label: string; tone: Tone }> = {
 export const DEFAULT_OPTIONS: StoryboardOptions = {
   voice: "zh-CN-YunxiNeural",
   rate: "+5%",
-  aspect: "9:16",
   images: null,
-  series: "",
-  scroll: false,
 };
 
 export const PROVIDERS = {

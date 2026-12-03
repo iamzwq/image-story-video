@@ -1,4 +1,4 @@
-import { BookUser, Check, ChevronRight, Menu, Play, Plus, Settings, X } from "lucide-react";
+import { Check, Menu, Play, Plus, Settings, X } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
 import type { EpisodeList, EpisodeSummary, Ready } from "./api";
 import { formatDuration, isActive, request } from "./api";
@@ -7,7 +7,6 @@ import { EpisodePage } from "./EpisodePage";
 import { navigate, usePageRefresh, useRoute, useStoredState } from "./hooks";
 import { cn } from "./lib/cn";
 import { NewEpisodePage } from "./NewEpisodePage";
-import { SeriesPage } from "./SeriesPage";
 import { SettingsPage } from "./SettingsPage";
 import { SettingsLink, StageBadge } from "./ui";
 
@@ -24,33 +23,18 @@ const navId = "min-w-10 flex-none rounded-sm border-2 border-ink bg-white px-1 t
 // 视频多于这么多个时，侧栏显示搜索框和「隐藏已完成的」
 const FILTER_MIN = 8;
 
-/** 按系列分组：系列按第一集的编号排，不属于系列的（name 为空）放在最后 */
-const groupBySeries = (episodes: EpisodeSummary[]) => {
-  const groups = new Map<string, EpisodeSummary[]>();
-  for (const ep of episodes) {
-    groups.set(ep.series, [...(groups.get(ep.series) ?? []), ep]);
-  }
-  return [...groups.entries()]
-    .map(([name, items]) => ({ name, items }))
-    .sort((a, b) => Number(a.name === "") - Number(b.name === ""));
-};
-
 const matches = (ep: EpisodeSummary, query: string) => {
   const q = query.trim().toLowerCase();
-  return !q || [ep.id, ep.title, ep.subtitle, ep.series].some((s) => s.toLowerCase().includes(q));
+  return !q || [ep.id, ep.title, ep.subtitle].some((s) => s.toLowerCase().includes(q));
 };
 
 const EpisodeNav: React.FC<{ episodes: EpisodeSummary[]; activeId: string | null }> = ({ episodes, activeId }) => {
   const [query, setQuery] = useState("");
   const [hideDone, setHideDone] = useStoredState("nav.hideDone", false);
-  const [collapsed, setCollapsed] = useStoredState<string[]>("nav.collapsed", []);
   const filtering = episodes.length > FILTER_MIN;
   const shown = filtering
     ? episodes.filter((ep) => matches(ep, query) && !(hideDone && ep.stage === "done" && !isActive(ep.job)))
     : episodes;
-  const groups = groupBySeries(shown);
-  const grouped = groups.some((g) => g.name !== "");
-  const searching = filtering && query.trim() !== "";
 
   return (
     <>
@@ -59,7 +43,7 @@ const EpisodeNav: React.FC<{ episodes: EpisodeSummary[]; activeId: string | null
           <Input
             type="search"
             aria-label="搜索视频"
-            placeholder="搜索标题、集数、系列"
+            placeholder="搜索标题、集数"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -79,41 +63,15 @@ const EpisodeNav: React.FC<{ episodes: EpisodeSummary[]; activeId: string | null
             ) : null}
           </div>
         ) : null}
-        {groups.map((g) => {
-          // 搜索时展开所有分组，免得找到的视频藏在收起的分组里
-          const open = !grouped || searching || !collapsed.includes(g.name);
-          return (
-            <div key={g.name} className="flex flex-col gap-2.5">
-              {grouped ? (
-                <button
-                  type="button"
-                  data-keep-menu
-                  aria-expanded={open}
-                  onClick={() => setCollapsed(open ? [...collapsed, g.name] : collapsed.filter((n) => n !== g.name))}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-sm px-1 text-left text-xs font-extrabold text-muted outline-hidden hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
-                >
-                  <ChevronRight
-                    className={cn("size-3.5 flex-none transition-transform duration-150", open && "rotate-90")}
-                    strokeWidth={3}
-                  />
-                  <span className="min-w-0 truncate">{g.name || "未归入系列"}</span>
-                  <span className="ml-auto font-mono font-semibold">{g.items.length}</span>
-                </button>
-              ) : null}
-              {open
-                ? g.items.map((ep) => (
-                    <a key={ep.id} href={`#/ep/${ep.id}`} className={navItem(ep.id === activeId)}>
-                      <span className={navId}>{ep.id}</span>
-                      <span className="flex min-w-0 flex-col items-start gap-1">
-                        <span className="max-w-full truncate font-semibold">{ep.title}</span>
-                        <StageBadge episode={ep} />
-                      </span>
-                    </a>
-                  ))
-                : null}
-            </div>
-          );
-        })}
+        {shown.map((ep) => (
+          <a key={ep.id} href={`#/ep/${ep.id}`} className={navItem(ep.id === activeId)}>
+            <span className={navId}>{ep.id}</span>
+            <span className="flex min-w-0 flex-col items-start gap-1">
+              <span className="max-w-full truncate font-semibold">{ep.title}</span>
+              <StageBadge episode={ep} />
+            </span>
+          </a>
+        ))}
         {episodes.length && !shown.length ? <p className="px-2 text-label text-muted">没有符合条件的视频</p> : null}
       </nav>
     </>
@@ -187,14 +145,6 @@ export const App: React.FC = () => {
           </Button>
           <EpisodeNav episodes={list?.episodes ?? []} activeId={route.page === "episode" ? route.id : null} />
           <div className="flex flex-col gap-2.5 border-t-2 border-ink pt-3">
-            <a href="#/series" className={navItem(route.page === "series")}>
-              <span className="flex w-10 flex-none justify-center">
-                <span className="grid size-7 place-items-center rounded-base border-2 border-ink bg-white shadow-brutal-sm">
-                  <BookUser className="size-4" strokeWidth={2.5} />
-                </span>
-              </span>
-              <span className="font-semibold">系列角色库</span>
-            </a>
             <a href="#/settings" className={cn(navItem(route.page === "settings"), "group")}>
               <span className="flex w-10 flex-none justify-center">
                 <span className="grid size-7 place-items-center rounded-base border-2 border-ink bg-white shadow-brutal-sm">
@@ -223,8 +173,6 @@ export const App: React.FC = () => {
           <SettingsPage onSaved={refresh} />
         ) : route.page === "new" ? (
           <NewEpisodePage ready={ready} onCreated={refresh} />
-        ) : route.page === "series" ? (
-          <SeriesPage name={route.name} episodes={list?.episodes ?? []} />
         ) : route.page === "episode" ? (
           <EpisodePage key={route.id} id={route.id} ready={ready} onChanged={refresh} />
         ) : (
@@ -257,8 +205,8 @@ const Home: React.FC<{ list: EpisodeList | null; ready: Ready | null }> = ({ lis
         </>
       ),
     },
-    { title: "新建视频", body: "粘贴文案，选好配音和画面比例。" },
-    { title: "写分镜、出图", body: "AI 把文案分成一个个画面并写好提示词；先试画几张看画风，满意再全部生成。" },
+    { title: "新建视频", body: "粘贴文案，选好配音和图片张数。" },
+    { title: "写分镜、出图", body: "AI 把文案分成一段段画面并写好提示词，再生成插画，拼成一幅横向长卷。" },
     { title: "预览、导出", body: "在网页里直接预览，满意后导出 MP4 和封面。" },
   ];
   return (
@@ -272,7 +220,7 @@ const Home: React.FC<{ list: EpisodeList | null; ready: Ready | null }> = ({ lis
             </span>
           </>
         }
-        subtitle="AI 配音 + AI 插画 + 字幕，自动排好时间线，导出竖屏或横屏 MP4 和封面。"
+        subtitle="AI 配音 + AI 插画长卷 + 字幕，自动排好时间线，导出横屏 16:9 MP4 和封面。"
       />
       <Card>
         <ol className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -303,7 +251,7 @@ const Home: React.FC<{ list: EpisodeList | null; ready: Ready | null }> = ({ lis
         </div>
       </Card>
       {list?.episodes.length ? (
-        <section className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-5">
+        <section className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-5">
           {list.episodes.map((ep) => (
             <a
               key={ep.id}
@@ -315,10 +263,10 @@ const Home: React.FC<{ list: EpisodeList | null; ready: Ready | null }> = ({ lis
                   src={ep.cover.url}
                   alt=""
                   loading="lazy"
-                  className="aspect-9/16 max-h-74 w-full border-b-2 border-ink bg-ink object-cover"
+                  className="aspect-video w-full border-b-2 border-ink bg-ink object-cover"
                 />
               ) : (
-                <div className="grid aspect-9/16 max-h-74 w-full place-items-center border-b-2 border-ink bg-main font-mono text-4xl font-black">
+                <div className="grid aspect-video w-full place-items-center border-b-2 border-ink bg-main font-mono text-4xl font-black">
                   {ep.id}
                 </div>
               )}

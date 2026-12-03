@@ -11,7 +11,6 @@ export const Overlay: React.FC<{ timeline: Timeline }> = ({ timeline }) => {
   const { fps, width, height } = useVideoConfig();
   const t = frame / fps;
   const unit = Math.min(width, height) / 1080;
-  const portrait = height > width;
   const scenes = timeline.scenes;
 
   // 章节卡出现时把标题和遮罩淡出
@@ -50,13 +49,13 @@ export const Overlay: React.FC<{ timeline: Timeline }> = ({ timeline }) => {
       <AbsoluteFill
         style={{
           opacity: 1 - chapterCover,
-          background: `linear-gradient(to bottom, rgba(0,0,0,0.6) 0%, rgba(0,0,0,0) ${portrait ? 26 : 30}%, rgba(0,0,0,0) ${portrait ? 52 : 55}%, rgba(0,0,0,0.72) 100%)`,
+          background: "linear-gradient(to bottom, rgba(0,0,0,0.6) 0%, rgba(0,0,0,0) 30%, rgba(0,0,0,0) 55%, rgba(0,0,0,0.72) 100%)",
         }}
       />
       <div
         style={{
           position: "absolute",
-          top: portrait ? height * 0.105 : height * 0.06,
+          top: height * 0.06,
           left: 60 * unit,
           right: 60 * unit,
           textAlign: "center",
@@ -67,7 +66,7 @@ export const Overlay: React.FC<{ timeline: Timeline }> = ({ timeline }) => {
           style={{
             fontFamily: SERIF,
             fontWeight: 700,
-            fontSize: (portrait ? 78 : 60) * unit,
+            fontSize: 60 * unit,
             color: "#ffffff",
             letterSpacing: 4 * unit,
             textShadow: `0 ${4 * unit}px ${20 * unit}px rgba(0,0,0,0.65)`,
@@ -82,7 +81,7 @@ export const Overlay: React.FC<{ timeline: Timeline }> = ({ timeline }) => {
                 display: "inline-block",
                 fontFamily: SANS,
                 fontWeight: 700,
-                fontSize: (portrait ? 34 : 28) * unit,
+                fontSize: 28 * unit,
                 color: "#efd9a7",
                 padding: `${10 * unit}px ${28 * unit}px`,
                 borderRadius: 999,

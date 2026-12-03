@@ -1,9 +1,8 @@
 import React from "react";
-import { AbsoluteFill, Img, useVideoConfig } from "remotion";
-import { assetUrl } from "./assets";
-import { MOTIONS } from "./components/ImageScene";
+import { AbsoluteFill, useVideoConfig } from "remotion";
+import { ScrollScenes } from "./components/ScrollScenes";
 import { SANS, SERIF } from "./fonts";
-import type { ImageScene, StoryProps } from "./types";
+import type { StoryProps } from "./types";
 
 // 英文、数字大约半个字宽
 const textWidth = (text: string) => [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) < 0x2000 ? 0.55 : 1), 0);
@@ -19,29 +18,22 @@ const fitText = (text: string, avail: number, max: number, min: number) => {
   }
 };
 
-// 封面：视频第一个画面（含开场镜头的初始缩放），叠一条黑底白字的标题栏
+// 封面：视频第一帧的长卷画面，叠一条黑底白字的标题栏。
+// 标题只排在画面正中、和竖屏封面一样宽（1080）的区域里：平台把横版封面裁成方形缩略图时文字也能完整显示
 export const Cover: React.FC<StoryProps> = ({ timeline }) => {
   const { width, height } = useVideoConfig();
   const unit = Math.min(width, height) / 1080;
   if (!timeline) {
     return <AbsoluteFill style={{ backgroundColor: "#000" }} />;
   }
-  const first = timeline.scenes.find((s): s is ImageScene => s.type === "image" && Boolean(s.image));
-  const motion = first ? (MOTIONS[first.motion] ?? MOTIONS.zoomIn) : null;
-  const avail = width - 120 * unit;
+  const column = Math.min(width, 1080 * unit);
+  const avail = column - 120 * unit;
   const titleSize = fitText(timeline.title, avail, 132 * unit, 84 * unit);
   const subtitleSize = fitText(timeline.subtitle, avail, 50 * unit, 36 * unit);
 
   return (
     <AbsoluteFill style={{ background: "radial-gradient(ellipse at 50% 45%, #3b2b1b 0%, #18110b 55%, #070504 100%)" }}>
-      {first?.image && motion ? (
-        <AbsoluteFill
-          style={{ transform: `scale(${motion.scale[0]}) translate(${motion.x[0]}%, ${motion.y[0]}%)` }}
-        >
-          <Img src={assetUrl(first.image)} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-        </AbsoluteFill>
-      ) : null}
-      {/* 标题栏放在画面中部偏下：在 3:4 等裁切预览里也能完整显示 */}
+      <ScrollScenes timeline={timeline} />
       <div
         style={{
           position: "absolute",
@@ -49,7 +41,7 @@ export const Cover: React.FC<StoryProps> = ({ timeline }) => {
           right: 0,
           top: height * 0.6,
           transform: "translateY(-50%)",
-          padding: `${56 * unit}px ${60 * unit}px`,
+          padding: `${56 * unit}px ${(width - avail) / 2}px`,
           background: "rgba(0,0,0,0.86)",
           textAlign: "center",
         }}

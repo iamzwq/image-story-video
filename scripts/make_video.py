@@ -7,10 +7,8 @@
     npm run make -- 002                    用 texts/ 里 002 开头的文案做出 out/002.mp4 和封面 out/002-cover.jpg
     npm run make -- 002 --provider ark     指定生图平台
     npm run make -- 002 --max-cost 30      出图费用上限（默认 20 元）
-    npm run make -- 002 --images 20        新写分镜时整集只用 20 张图
-    npm run make -- 002 --scroll           新写分镜时用长卷模式（16:9，各张图拼成一幅长卷，约每 30 秒一张）
-    npm run make -- 002 --no-refs          出图不带参考图，角色外貌只用文字描述
-    npm run make -- 004 --series 中国历史   新写分镜时这一集属于系列「中国历史」，沿用系列的画风和角色库
+    npm run make -- 002 --images 12        新写分镜时整集用 12 张图（不加就约每 30 秒一张）
+    npm run make -- 002 --refs             出图带参考图：先画角色定妆图，人物前后更一致（每张图多约 0.05 元）
 
 已经完成的步骤会跳过（已有分镜、已有图片），中途中断后重新运行即可接着做。
 """
@@ -29,7 +27,6 @@ import build_episode as be  # noqa: E402
 import gen_images as gi  # noqa: E402
 import gen_storyboard as gs  # noqa: E402
 import render as rd  # noqa: E402
-import series as sr  # noqa: E402
 from api_common import llm_settings, missing_llm_vars  # noqa: E402
 from envfile import load_env  # noqa: E402
 
@@ -42,21 +39,21 @@ def stage(n: int, title: str) -> None:
 
 def image_args(args: argparse.Namespace) -> argparse.Namespace:
     return argparse.Namespace(
-        episode=args.episode, provider=args.provider, only=None, pilot=0, force=False, compare=False,
+        episode=args.episode, provider=args.provider, only=None, force=False, compare=False,
         yes=True, dry_run=False, auto_fix=True, max_cost=args.max_cost, workers=args.workers,
-        keep_png=False, rebuild=False, no_refs=args.no_refs,
+        keep_png=False, rebuild=False, refs=args.refs,
     )
 
 
 def build_args(args: argparse.Namespace) -> argparse.Namespace:
-    return argparse.Namespace(script=args.script, redraft=False, voice=args.voice, rate=args.rate, aspect=args.aspect)
+    return argparse.Namespace(script=args.script, redraft=False, voice=args.voice, rate=args.rate)
 
 
 def missing_images(episode: str) -> list[dict]:
     ep_dir = be.EPISODES_DIR / episode
     sb = be.load_storyboard(ep_dir / "storyboard.json")
     be.validate(sb)
-    return [sc for sc in sb["scenes"] if sc.get("type") != "chapter" and not sc.get("reuse")
+    return [sc for sc in sb["scenes"] if sc.get("type") != "chapter"
             and not be.find_image(ep_dir, episode, sc["id"])]
 
 
@@ -99,22 +96,14 @@ def main() -> None:
     parser.add_argument("--max-cost", type=float, default=20.0, help="出图费用上限（元），预计超过时在花钱前停止，默认 20")
     parser.add_argument("--output", help="成片保存位置，默认 out/<集数>.mp4")
     parser.add_argument("--workers", type=int, default=2, help="出图时同时请求的数量（默认 2）")
-    parser.add_argument("--no-refs", action="store_true",
-                        help="出图时不带参考图（角色定妆图、上一格画面），角色外貌只用文字描述")
+    parser.add_argument("--refs", action="store_true",
+                        help="出图时带参考图：先画角色定妆图，人物前后更一致；Seedream 5.5 每张参考图另收 0.05 元")
     parser.add_argument("--voice", default="zh-CN-YunxiNeural", help="新写分镜时使用的配音音色")
     parser.add_argument("--rate", default="+5%", help="新写分镜时使用的语速，如 +5%% 或 -10%%")
-    parser.add_argument("--aspect", default="9:16", choices=sorted(be.SIZES), help="新写分镜时使用的画面比例")
-    parser.add_argument("--images", type=int, help="新写分镜时，整集只用这么多张图（不加就每 5–10 秒一张）")
-    parser.add_argument("--scroll", action="store_true",
-                        help="新写分镜时用长卷模式：16:9，各张图从左到右拼成一幅长卷，不加 --images 时约每 30 秒一张")
-    parser.add_argument("--series", metavar="系列名", help="新写分镜时，这一集属于哪个系列（沿用系列的画风和角色库，还没有时新建）")
+    parser.add_argument("--images", type=int, help="新写分镜时，整集用这么多张图（不加就约每 30 秒一张）")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9-]+", args.episode):
         be.die("集数编号只能包含字母、数字和 -（例如 002）")
-    if args.series is not None:
-        args.series = args.series.strip()
-        if sr.name_error(args.series):
-            be.die(sr.name_error(args.series))
 
     load_env(be.ROOT)
     started = time.time()
@@ -146,14 +135,11 @@ def main() -> None:
     stage(1, "写分镜")
     stale_images = 0
     if need_storyboard:
-        stale_images = gs.create_storyboard(episode, md_path, args.voice, args.rate, args.aspect, args.images,
-                                            args.series, args.scroll)
+        stale_images = gs.create_storyboard(episode, md_path, args.voice, args.rate, args.images)
         check_style(episode, missing_images(episode))
     else:
-        redo = (f"npm run storyboard -- {episode} --force" + (f" --images {args.images}" if args.images is not None else "")
-                + (" --scroll" if args.scroll else ""))
-        only_new = [flag for flag, value in (("--images", args.images), ("--series", args.series),
-                                             ("--scroll", args.scroll or None)) if value is not None]
+        redo = f"npm run storyboard -- {episode} --force" + (f" --images {args.images}" if args.images is not None else "")
+        only_new = ["--images"] if args.images is not None else []
         print(f"已有分镜 {be.rel(sb_path)}，跳过{'（' + '、'.join(only_new) + ' 只在新写分镜时生效）' if only_new else ''}。"
               f"想让大模型重写，先运行 {redo}")
 
@@ -199,9 +185,9 @@ def main() -> None:
         print(f"提示词被大模型改写后才通过审核的分镜：{', '.join(images_result['fixed'])}")
     if info["filled"]:
         ids = ",".join(info["filled"])
-        no_refs = " --no-refs" if args.no_refs else ""
+        refs = " --refs" if args.refs else ""
         print(f"注意：{', '.join(info['filled'])} 没能生成图片，成片里暂时用了相邻画面。"
-              f"修改这些分镜的 prompt 后，运行 npm run images -- {episode} --only {ids}{no_refs}，再运行 npm run render -- {episode}")
+              f"修改这些分镜的 prompt 后，运行 npm run images -- {episode} --only {ids}{refs}，再运行 npm run render -- {episode}")
     if stale_images:
         be.warn_stale_images(episode, stale_images)
 

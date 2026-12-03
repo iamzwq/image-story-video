@@ -1,7 +1,5 @@
 import type { Timeline } from "../../src/types";
 
-export type Motion = "zoomIn" | "zoomOut" | "panLeft" | "panRight" | "panUp" | "panDown";
-
 /** storyboard.json 里的一个分镜（章节卡的 type 是 chapter） */
 export type Scene = {
   id: string;
@@ -12,9 +10,6 @@ export type Scene = {
   visual?: string;
   prompt?: string;
   cast?: string[];
-  follow?: string;
-  reuse?: string;
-  motion?: Motion;
   lines: string[];
 };
 
@@ -22,11 +17,6 @@ export type Scene = {
 export type Storyboard = {
   title?: string;
   subtitle?: string;
-  /** 所属系列，不属于系列时没有这一项 */
-  series?: string;
-  /** 长卷模式时是 "scroll"，普通模式没有这一项 */
-  layout?: "scroll";
-  aspect?: string;
   voice?: string;
   rate?: string;
   pronunciation?: Record<string, string>;
@@ -62,8 +52,6 @@ export type EpisodeSummary = {
   id: string;
   title: string;
   subtitle: string;
-  /** 所属系列，不属于系列时是空字符串 */
-  series: string;
   stage: Stage;
   hasScript: boolean;
   hasStoryboard: boolean;
@@ -111,8 +99,6 @@ export type Estimate = {
   count: number;
   ids: string[];
   sheets: string[];
-  /** 直接用系列角色库里定妆图的角色 */
-  reused: string[];
   refs: number;
   cost: number;
   priceKnown: boolean;
@@ -120,27 +106,11 @@ export type Estimate = {
   refsSupported: boolean;
 };
 
-/** series 为空字符串时不属于系列 */
 export type StoryboardOptions = {
   voice: string;
   rate: string;
-  aspect: string;
   images: number | null;
-  series: string;
-  /** 长卷模式：固定 16:9，各张图从左到右拼成一幅长卷 */
-  scroll: boolean;
 };
-
-export type Series = {
-  name: string;
-  /** series.json 有问题时的说明 */
-  error: string;
-  imageStyle: string;
-  cast: Record<string, { look: string; sheet: string | null }>;
-  episodes: { id: string; title: string }[];
-};
-
-export type SeriesList = { series: Series[] };
 
 export class RequestError extends Error {
   status: number;

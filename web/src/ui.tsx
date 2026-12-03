@@ -4,8 +4,7 @@ import type { EpisodeSummary, StoryboardOptions } from "./api";
 import { isActive } from "./api";
 import { Badge, Button, Field, Hint, Input, Segmented, Select, Spinner } from "./components/ui";
 import { cn } from "./lib/cn";
-import { ASPECTS, RATES, rateLabel, STAGES, VOICES } from "./constants";
-import { useSeriesList } from "./hooks";
+import { RATES, rateLabel, STAGES, VOICES } from "./constants";
 
 /** 「去设置 →」链接 */
 export const SettingsLink: React.FC<{ onClick?: () => void }> = ({ onClick }) => (
@@ -95,57 +94,7 @@ export const VoicePicker: React.FC<{
   );
 };
 
-const NEW_SERIES = "\u0000new";
-
-/** 选这一集属于哪个系列：不属于系列、已有的系列，或者新建一个（输入名字） */
-export const SeriesPicker: React.FC<{
-  value: string;
-  disabled?: boolean;
-  hint?: React.ReactNode;
-  onChange: (value: string) => void;
-}> = ({ value, disabled, hint, onChange }) => {
-  const { list } = useSeriesList();
-  const [creating, setCreating] = useState(false);
-  // 还没读到系列列表时，先把当前的系列当作已有的显示
-  const names = list?.map((s) => s.name) ?? (value ? [value] : []);
-  const isNew = creating || (value !== "" && !names.includes(value));
-  return (
-    <div className="flex flex-col gap-1.5">
-      <div className="grid items-start gap-2.5 sm:grid-cols-2">
-        <Field label="系列" nativeLabel={false}>
-          <Select
-            value={isNew ? NEW_SERIES : value}
-            disabled={disabled}
-            items={[
-              { value: "", label: "不属于系列" },
-              ...names.map((n) => ({ value: n, label: n })),
-              { value: NEW_SERIES, label: "新建系列…" },
-            ]}
-            onChange={(v) => {
-              setCreating(v === NEW_SERIES);
-              onChange(v === NEW_SERIES ? "" : v);
-            }}
-          />
-        </Field>
-        {isNew ? (
-          <Field label="新系列的名字">
-            <Input
-              value={value}
-              maxLength={20}
-              placeholder="例如：中国历史"
-              disabled={disabled}
-              autoFocus={creating && !value}
-              onChange={(e) => onChange(e.target.value)}
-            />
-          </Field>
-        ) : null}
-      </div>
-      {hint ? <Hint>{hint}</Hint> : null}
-    </div>
-  );
-};
-
-/** 新写分镜时的选项：音色、语速、画面形式、画面比例、图片张数、系列 */
+/** 新写分镜时的选项：音色、语速、图片张数 */
 export const StoryboardOptionsForm: React.FC<{
   value: StoryboardOptions;
   disabled?: boolean;
@@ -161,35 +110,6 @@ export const StoryboardOptionsForm: React.FC<{
       onChange={(voice, rate) => onChange({ ...value, voice, rate })}
     />
     <div className="flex flex-col gap-1.5">
-      <span className="text-label font-extrabold">画面形式</span>
-      <Segmented
-        label="画面形式"
-        value={value.scroll ? "scroll" : "scenes"}
-        disabled={disabled}
-        options={[
-          { value: "scenes", label: "逐张切换" },
-          { value: "scroll", label: "横向长卷（省钱）" },
-        ]}
-        onChange={(mode) => onChange({ ...value, scroll: mode === "scroll" })}
-      />
-      <Hint>
-        {value.scroll
-          ? "横屏 16:9。各张图从左到右拼成一幅长卷，镜头沿长卷缓慢横移；图少（约每 30 秒一张）、不画定妆图，一集出图约 1–2 元"
-          : "每 5–10 秒换一张图，镜头缓慢推拉"}
-      </Hint>
-    </div>
-    {value.scroll ? null : (
-      <Field label="画面比例" nativeLabel={false}>
-        <Segmented
-          label="画面比例"
-          value={value.aspect}
-          disabled={disabled}
-          options={ASPECTS.map((a) => ({ value: a.id, label: a.label, title: a.note }))}
-          onChange={(aspect) => onChange({ ...value, aspect })}
-        />
-      </Field>
-    )}
-    <div className="flex flex-col gap-1.5">
       <span className="text-label font-extrabold">图片张数</span>
       <div className="flex flex-wrap items-center gap-2.5">
         <Segmented
@@ -197,10 +117,10 @@ export const StoryboardOptionsForm: React.FC<{
           value={value.images === null ? "auto" : "fixed"}
           disabled={disabled}
           options={[
-            { value: "auto", label: value.scroll ? "自动（约每 30 秒一张）" : "自动（每 5–10 秒一张）" },
+            { value: "auto", label: "自动（约每 30 秒一张）" },
             { value: "fixed", label: "指定张数" },
           ]}
-          onChange={(mode) => onChange({ ...value, images: mode === "auto" ? null : (value.images ?? (value.scroll ? 10 : 20)) })}
+          onChange={(mode) => onChange({ ...value, images: mode === "auto" ? null : (value.images ?? 10) })}
         />
         {value.images !== null ? (
           <Input
@@ -215,18 +135,8 @@ export const StoryboardOptionsForm: React.FC<{
           />
         ) : null}
       </div>
-      <Hint>
-        {value.scroll
-          ? "张数越多，长卷越长、换图越勤；开场和每一章至少 1 张"
-          : "指定张数可以省钱，每张图对应一段较长的台词；开场和每一章至少 1 张，7 分钟的视频建议不少于 15 张"}
-      </Hint>
+      <Hint>各张图从左到右拼成一幅横向长卷，张数越多换图越勤；开场和每一章至少 1 张。想先试看效果，指定 4 张左右生成一版就好</Hint>
     </div>
-    <SeriesPicker
-      value={value.series}
-      disabled={disabled}
-      onChange={(series) => onChange({ ...value, series })}
-      hint="做一个系列的视频时选：画风自动统一，新角色出图时自动存进角色库，跨集重逢的人物自动保持长相一致"
-    />
   </div>
 );
 

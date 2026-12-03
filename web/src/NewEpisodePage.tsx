@@ -28,7 +28,7 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
   const [text, setText] = useState("");
   const [options, setOptions] = useState<StoryboardOptions>(DEFAULT_OPTIONS);
   const [maxCost, setMaxCost] = useState(20);
-  const [noRefs, setNoRefs] = useState(false);
+  const [refs, setRefs] = useState(false);
   // 推荐先写分镜、看过画面再出图；一键生成适合已经熟悉效果的时候
   const [mode, setMode] = useState<"storyboard" | "make">("storyboard");
   const [busy, setBusy] = useState(false);
@@ -66,7 +66,7 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
     }
     if (next) {
       try {
-        const jobOptions = next === "make" ? { ...options, maxCost, noRefs } : { ...options, maxCost };
+        const jobOptions = next === "make" ? { ...options, maxCost, refs } : { ...options, maxCost };
         await request(`/api/episodes/${episode.id}/jobs`, "POST", { kind: next, options: jobOptions });
       } catch (e) {
         setFlash(`文案已保存，但没能开始${next === "make" ? "一键生成" : "写分镜"}：${errorText(e)}`);
@@ -87,7 +87,7 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
     <Page>
       <PageHeader
         title="新建视频"
-        subtitle="粘贴口播文案，选好配音和画面比例。AI 负责分镜、配音和出图，最后导出带字幕的 MP4。"
+        subtitle="粘贴口播文案，选好配音和图片张数。AI 负责分镜、配音和出图，把插画拼成一幅横向长卷，最后导出带字幕的 MP4。"
       />
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(340px,1fr)]">
         <Card className="flex flex-col gap-4">
@@ -139,8 +139,8 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
           <Disclosure title="什么样的文案适合？" size="sm">
             <ul className="flex list-disc flex-col gap-1.5 pl-5 text-muted marker:text-ink">
               <li>
-                <strong className="text-ink">适合</strong>：历史人文、讲故事、概念解读、诗词与传统文化等闭上眼睛也能听懂的讲解。画面是每
-                5–10 秒一张的 AI 插画，图里没有文字，一集只有一个配音音色。
+                <strong className="text-ink">适合</strong>：历史人文、讲故事、概念解读、诗词与传统文化等闭上眼睛也能听懂的讲解。画面是约每
+                30 秒一张、从左到右拼成一幅长卷的 AI 插画，图里没有文字，一集只有一个配音音色。
               </li>
               <li>
                 <strong className="text-ink">不太适合</strong>
@@ -177,13 +177,13 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
               <Radio value="storyboard" className={modeTile}>
                 <span className="flex flex-col gap-0.5">
                   <strong className="font-black">先写分镜（推荐）</strong>
-                  <span className="text-label text-muted">先看画面描述、试画几张，满意再全部出图。约 1–3 分钟。</span>
+                  <span className="text-label text-muted">先看画面描述，满意再出图；想先试看效果，图片张数指定 4 张左右。约 1–3 分钟。</span>
                 </span>
               </Radio>
               <Radio value="make" disabled={imageMissing} className={modeTile}>
                 <span className="flex flex-col gap-0.5">
                   <strong className="font-black">一键生成</strong>
-                  <span className="text-label text-muted">从分镜一直做到导出。5 分钟的视频约 15–30 分钟、出图 5–10 元。</span>
+                  <span className="text-label text-muted">从分镜一直做到导出。5 分钟的视频约 15–30 分钟、出图 1–2 元。</span>
                 </span>
               </Radio>
             </RadioGroup>
@@ -195,11 +195,9 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
                   label="出图费用上限"
                   note="（预计超过就不出图，不会花钱）"
                 />
-                {options.scroll ? null : (
-                  <Checkbox checked={noRefs} onChange={setNoRefs} disabled={busy}>
-                    不带参考图：省钱，人物前后一致性差一些
-                  </Checkbox>
-                )}
+                <Checkbox checked={refs} onChange={setRefs} disabled={busy}>
+                  带参考图：先给角色画定妆图，人物前后更一致，费用会多一些
+                </Checkbox>
               </div>
             ) : null}
             <Button variant="primary" block disabled={startBlocked} onClick={() => create(mode)}>

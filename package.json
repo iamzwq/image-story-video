@@ -12,7 +12,6 @@
     "storyboard": "uv run scripts/gen_storyboard.py",
     "voice": "uv run scripts/build_episode.py",
     "images": "uv run scripts/gen_images.py",
-    "series": "uv run scripts/series.py",
     "cover": "uv run scripts/make_cover.py",
     "render": "uv run scripts/render.py",
     "still": "uv run scripts/render.py --still",

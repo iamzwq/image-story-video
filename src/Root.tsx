@@ -49,16 +49,16 @@ export const RemotionRoot: React.FC = () => {
             component={StoryVideo}
             durationInFrames={300}
             fps={30}
-            width={1080}
-            height={1920}
+            width={1920}
+            height={1080}
             defaultProps={{ episode: ep.id, timeline: null } as StoryProps}
             calculateMetadata={calculateMetadata}
           />
           <Still
             id={`ep${ep.id}-cover`}
             component={Cover}
-            width={1080}
-            height={1920}
+            width={1920}
+            height={1080}
             defaultProps={{ episode: ep.id, timeline: null } as StoryProps}
             calculateMetadata={calculateCoverMetadata}
           />
