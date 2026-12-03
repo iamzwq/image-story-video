@@ -1,20 +1,20 @@
 {
   "version": 1,
-  "episode": "004",
+  "episode": "001",
   "title": "夏朝是怎么诞生的？中国第一个王朝的起源",
   "subtitle": "",
   "width": 1920,
   "height": 1080,
   "fps": 30,
   "duration": 310.238,
-  "audio": "episodes/004/narration.wav",
+  "audio": "episodes/001/narration.wav",
   "bgm": null,
   "scenes": [
     {
       "id": "S01",
       "type": "image",
       "start": 0.0,
-      "image": "episodes/004/images/S01.jpg",
+      "image": "episodes/001/images/S01.jpg",
       "visual": "洪水淹没村落",
       "chapter": null,
       "end": 33.304
@@ -23,7 +23,7 @@
       "id": "S02",
       "type": "image",
       "start": 33.304,
-      "image": "episodes/004/images/S02.jpg",
+      "image": "episodes/001/images/S02.jpg",
       "visual": "大禹指挥治水",
       "chapter": null,
       "end": 79.032
@@ -32,7 +32,7 @@
       "id": "S03",
       "type": "image",
       "start": 79.032,
-      "image": "episodes/004/images/S03.jpg",
+      "image": "episodes/001/images/S03.jpg",
       "visual": "部落拥戴大禹",
       "chapter": null,
       "end": 113.498
@@ -41,7 +41,7 @@
       "id": "S04",
       "type": "image",
       "start": 113.498,
-      "image": "episodes/004/images/S04.jpg",
+      "image": "episodes/001/images/S04.jpg",
       "visual": "启与伯益争权",
       "chapter": null,
       "end": 154.694
@@ -50,7 +50,7 @@
       "id": "S05",
       "type": "image",
       "start": 154.694,
-      "image": "episodes/004/images/S05.jpg",
+      "image": "episodes/001/images/S05.jpg",
       "visual": "夏启确立世袭",
       "chapter": null,
       "end": 193.904
@@ -59,7 +59,7 @@
       "id": "S06",
       "type": "image",
       "start": 193.904,
-      "image": "episodes/004/images/S06.jpg",
+      "image": "episodes/001/images/S06.jpg",
       "visual": "二里头考古发现",
       "chapter": null,
       "end": 232.218
@@ -68,7 +68,7 @@
       "id": "S07",
       "type": "image",
       "start": 232.218,
-      "image": "episodes/004/images/S07.jpg",
+      "image": "episodes/001/images/S07.jpg",
       "visual": "二里头早期国家",
       "chapter": null,
       "end": 274.008
@@ -77,7 +77,7 @@
       "id": "S08",
       "type": "image",
       "start": 274.008,
-      "image": "episodes/004/images/S08.jpg",
+      "image": "episodes/001/images/S08.jpg",
       "visual": "商朝青铜文明",
       "chapter": null,
       "end": 310.238
