@@ -195,9 +195,11 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
                   label="出图费用上限"
                   note="（预计超过就不出图，不会花钱）"
                 />
-                <Checkbox checked={noRefs} onChange={setNoRefs} disabled={busy}>
-                  不带参考图：省钱，人物前后一致性差一些
-                </Checkbox>
+                {options.scroll ? null : (
+                  <Checkbox checked={noRefs} onChange={setNoRefs} disabled={busy}>
+                    不带参考图：省钱，人物前后一致性差一些
+                  </Checkbox>
+                )}
               </div>
             ) : null}
             <Button variant="primary" block disabled={startBlocked} onClick={() => create(mode)}>

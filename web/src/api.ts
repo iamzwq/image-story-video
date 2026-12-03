@@ -24,6 +24,8 @@ export type Storyboard = {
   subtitle?: string;
   /** 所属系列，不属于系列时没有这一项 */
   series?: string;
+  /** 长卷模式时是 "scroll"，普通模式没有这一项 */
+  layout?: "scroll";
   aspect?: string;
   voice?: string;
   rate?: string;
@@ -119,7 +121,15 @@ export type Estimate = {
 };
 
 /** series 为空字符串时不属于系列 */
-export type StoryboardOptions = { voice: string; rate: string; aspect: string; images: number | null; series: string };
+export type StoryboardOptions = {
+  voice: string;
+  rate: string;
+  aspect: string;
+  images: number | null;
+  series: string;
+  /** 长卷模式：固定 16:9，各张图从左到右拼成一幅长卷 */
+  scroll: boolean;
+};
 
 export type Series = {
   name: string;

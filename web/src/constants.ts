@@ -45,6 +45,7 @@ export const DEFAULT_OPTIONS: StoryboardOptions = {
   aspect: "9:16",
   images: null,
   series: "",
+  scroll: false,
 };
 
 export const PROVIDERS = {

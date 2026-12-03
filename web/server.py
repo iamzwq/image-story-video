@@ -711,7 +711,7 @@ def estimate_images(ep: str, opts: dict) -> dict:
     sb, provider, selection = image_ready(ep, opts)
     ep_dir = episode_dir(ep)
     scenes = call_quietly(gi.select_scenes, sb, ep_dir, ep, selection)
-    no_refs = str(opts.get("noRefs") or "") in ("1", "true", "True")
+    no_refs = str(opts.get("noRefs") or "") in ("1", "true", "True") or be.is_scroll(sb)
     limit = 0 if no_refs else gi.ref_limit(provider.model)
     cast = sb.get("cast") or {}
     dest = ep_dir / "images"
@@ -721,7 +721,7 @@ def estimate_images(ep: str, opts: dict) -> dict:
     return {"count": len(scenes), "ids": [sc["id"] for sc in scenes], "sheets": sheets.draw, "reused": sheets.reuse,
             "refs": sum(counts), "cost": round(cost, 2),
             "priceKnown": gi.estimate(provider.model) is not None, "provider": provider.label,
-            "refsSupported": gi.ref_limit(provider.model) > 0}
+            "refsSupported": gi.ref_limit(provider.model) > 0 and not be.is_scroll(sb)}
 
 
 # ---------------------------------------------------------------- 后台任务
@@ -946,7 +946,10 @@ def clean_options(opts: dict) -> dict:
         raise HttpError(400, "画面比例不对")
     images = int_option(opts["images"], 1, 500, "图片张数") if opts.get("images") else None
     series = series_name(opts["series"]) if str(opts.get("series") or "").strip() else ""
-    return {"voice": voice, "rate": rate, "aspect": aspect, "images": images, "series": series}
+    scroll = opts.get("scroll") is True
+    if scroll:
+        aspect = be.SCROLL_ASPECT
+    return {"voice": voice, "rate": rate, "aspect": aspect, "images": images, "series": series, "scroll": scroll}
 
 
 def storyboard_options(opts: dict, series: bool = True) -> list[str]:
@@ -955,6 +958,8 @@ def storyboard_options(opts: dict, series: bool = True) -> list[str]:
     args = ["--voice", o["voice"], f"--rate={o['rate']}", "--aspect", o["aspect"]]  # --rate=-10% 要连写，否则会被当成参数名
     if o["images"]:
         args += ["--images", str(o["images"])]
+    if o["scroll"]:
+        args.append("--scroll")
     if o["series"] and series:
         args += ["--series", o["series"]]
     return args

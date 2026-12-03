@@ -44,6 +44,9 @@ OUTPUT_SUFFIXES = {".mp4", ".mov", ".webm", ".mkv", ".ts", ".gif", ".mp3", ".aac
 CODEC_EXTS = {"h264": "mp4", "h265": "mp4", "vp8": "webm", "vp9": "webm", "prores": "mov", "gif": "gif",
               "h264-mkv": "mkv", "h264-ts": "ts", "mp3": "mp3", "aac": "aac", "wav": "wav"}
 IMAGE_FORMAT_EXTS = {"png": "png", "jpeg": "jpg", "webp": "webp", "pdf": "pdf"}
+# 导出视频的默认画质：Remotion 默认 CRF 18（约 9 Mbps），画面是缓慢移动的插画，CRF 23 看不出差别，
+# 文件小一半以上（5 分钟约 130 MB）。命令行里自己写了 --crf 或 --video-bitrate 时不加
+DEFAULT_CRF = "23"
 
 
 def node_or_die() -> str:
@@ -161,6 +164,10 @@ class Bundle:
     def render(self, output: Path, extra: list[str] | tuple[str, ...] = ()) -> bool:
         """导出视频，Remotion 的进度直接打印出来。"""
         output.parent.mkdir(parents=True, exist_ok=True)
+        extra = list(extra)
+        codec = flag_value(extra, "codec") or "h264"
+        if codec in ("h264", "h265") and not any(flag_value(extra, f) for f in ("crf", "video-bitrate")):
+            extra.append(f"--crf={DEFAULT_CRF}")
         result = subprocess.run([self.node, str(REMOTION_CLI), "render", str(self.dir), f"ep{self.episode}",
                                  str(output), *extra], cwd=be.ROOT, check=False)
         return result.returncode == 0 and output.exists()

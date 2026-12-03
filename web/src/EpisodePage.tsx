@@ -184,6 +184,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     images: options.images,
     // 草稿不属于系列，这时用新建视频时选的系列
     series: saved?.series ?? (detail.draft ? options.series : ""),
+    scroll: saved ? saved.layout === "scroll" : options.scroll,
   };
 
   const openImages = (req: ImagesRequest) => setDialog({ kind: "images", request: req });
@@ -614,6 +615,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
       {dialog?.kind === "make" ? (
         <MakeDialog
           hasStoryboard={Boolean(saved)}
+          scroll={saved ? saved.layout === "scroll" : options.scroll}
           onClose={() => setDialog(null)}
           onStart={(opts) => startJob("make", { ...options, ...opts })}
         />
@@ -911,9 +913,10 @@ const ImagesDialog: React.FC<{
 
 const MakeDialog: React.FC<{
   hasStoryboard: boolean;
+  scroll: boolean;
   onClose: () => void;
   onStart: (opts: Record<string, unknown>) => void;
-}> = ({ hasStoryboard, onClose, onStart }) => {
+}> = ({ hasStoryboard, scroll, onClose, onStart }) => {
   const [maxCost, setMaxCost] = useState(20);
   const [noRefs, setNoRefs] = useState(false);
   return (
@@ -936,9 +939,11 @@ const MakeDialog: React.FC<{
           {hasStoryboard ? "，已经做好的步骤会跳过" : ""}。
         </p>
         <CostLimit label="出图费用上限" value={maxCost} onChange={setMaxCost} note="（预计超过就不出图，不会花钱）" />
-        <Checkbox checked={noRefs} onChange={setNoRefs}>
-          不带参考图：省钱，人物前后一致性差一些
-        </Checkbox>
+        {scroll ? null : (
+          <Checkbox checked={noRefs} onChange={setNoRefs}>
+            不带参考图：省钱，人物前后一致性差一些
+          </Checkbox>
+        )}
         <Hint>5 分钟的视频大约要 15–30 分钟。没画成的图（通常是审核没过）先用相邻画面代替，结束后可以单独重画。</Hint>
       </div>
     </Dialog>

@@ -122,7 +122,9 @@ export const StoryboardSettings: React.FC<{
             onChange={(next) => onUpdate((s) => ({ ...s, pronunciation: next }))}
           />
           <p className="text-muted">
-            画面比例：<strong className="text-ink">{sb.aspect ?? "9:16"}</strong>（换比例要重写分镜，图片也要全部重画）
+            画面比例：<strong className="text-ink">{sb.aspect ?? "9:16"}</strong>
+            {sb.layout === "scroll" ? "，横向长卷（各张图从左到右拼成一幅长卷）" : ""}
+            （换比例或画面形式要重写分镜，图片也要全部重画）
           </p>
         </div>
       </Disclosure>
@@ -357,6 +359,7 @@ export const SceneList: React.FC<{
             changed={isChanged(sc)}
             castNames={castNames}
             aspect={aspect}
+            scroll={sb.layout === "scroll"}
             locked={locked}
             jobsBlocked={jobsBlocked}
             onChange={(patch) => updateScene(sc.id, patch)}
@@ -390,12 +393,13 @@ const SceneCard: React.FC<{
   changed: boolean;
   castNames: string[];
   aspect: string;
+  scroll: boolean;
   locked: boolean;
   jobsBlocked: boolean;
   onChange: (patch: Partial<Scene>) => void;
   onRedraw: () => void;
   onZoom: (url: string, alt?: string) => void;
-}> = ({ scene, image, reuseImage, duration, changed, castNames, aspect, locked, jobsBlocked, onChange, onRedraw, onZoom }) => {
+}> = ({ scene, image, reuseImage, duration, changed, castNames, aspect, scroll, locked, jobsBlocked, onChange, onRedraw, onZoom }) => {
   const [editing, setEditing] = useState(false);
   const shown = image ?? reuseImage;
   const motion = MOTIONS.find((m) => m.id === scene.motion)?.label;
@@ -454,7 +458,7 @@ const SceneCard: React.FC<{
           </div>
         </div>
         {editing ? (
-          <SceneEditor scene={scene} castNames={castNames} locked={locked} onChange={onChange} />
+          <SceneEditor scene={scene} castNames={castNames} scroll={scroll} locked={locked} onChange={onChange} />
         ) : (
           <>
             <p className="text-reading">
@@ -474,13 +478,13 @@ const SceneCard: React.FC<{
                   {n}
                 </Chip>
               ))}
-              {motion ? (
+              {motion && !scroll ? (
                 <Chip tone="plain">
                   <Video />
                   镜头：{motion}
                 </Chip>
               ) : null}
-              {scene.follow ? (
+              {scene.follow && !scroll ? (
                 <Chip tone="plain">
                   <Link2 />
                   延续 {scene.follow} 的场景
@@ -509,9 +513,10 @@ const splitLines = (text: string) =>
 const SceneEditor: React.FC<{
   scene: Scene;
   castNames: string[];
+  scroll: boolean;
   locked: boolean;
   onChange: (patch: Partial<Scene>) => void;
-}> = ({ scene, castNames, locked, onChange }) => {
+}> = ({ scene, castNames, scroll, locked, onChange }) => {
   // 台词按行编辑：保留输入中的空行，写回分镜时去掉
   const joined = scene.lines.join("\n");
   const [linesText, setLinesText] = useState(joined);
@@ -531,14 +536,17 @@ const SceneEditor: React.FC<{
             onChange={(e) => onChange({ visual: e.target.value })}
           />
         </Field>
-        <Field label="镜头运动" nativeLabel={false}>
-          <Select
-            value={scene.motion ?? ""}
-            disabled={locked}
-            items={[{ value: "", label: "自动" }, ...MOTIONS.map((m) => ({ value: m.id, label: m.label }))]}
-            onChange={(v) => onChange({ motion: (v || undefined) as Motion | undefined })}
-          />
-        </Field>
+        {/* 长卷模式的镜头沿长卷横移，不用逐张设置 */}
+        {scroll ? null : (
+          <Field label="镜头运动" nativeLabel={false}>
+            <Select
+              value={scene.motion ?? ""}
+              disabled={locked}
+              items={[{ value: "", label: "自动" }, ...MOTIONS.map((m) => ({ value: m.id, label: m.label }))]}
+              onChange={(v) => onChange({ motion: (v || undefined) as Motion | undefined })}
+            />
+          </Field>
+        )}
       </div>
       <Field label="台词" hint="一行一句。改了台词，保存后会重新配音，字幕也跟着变。">
         <Textarea

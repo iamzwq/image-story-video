@@ -685,7 +685,8 @@ def show_dry_run(sb: dict, scenes: list[dict], ep_dir: Path, args: argparse.Name
         if limit:
             print(f"按 {provider.label} 显示参考图（每次最多 {limit} 张）")
         else:
-            reason = "--no-refs" if no_refs else (f"{provider.label}不支持参考图" if provider else "没确定用哪个生图平台")
+            reason = ("长卷模式" if be.is_scroll(sb) else "--no-refs") if no_refs else (
+                f"{provider.label}不支持参考图" if provider else "没确定用哪个生图平台")
             print(f"{reason}：不带参考图，角色外貌写进提示词")
     sheets = plan_sheets(scenes, sb, dest / be.CAST_DIR, limit, library)
     for n in sheets.reuse:
@@ -713,6 +714,8 @@ def run(args: argparse.Namespace) -> dict:
         be.die(f"还没有 {be.rel(sb_path)}：请先运行 npm run storyboard -- {args.episode} 或 npm run voice -- {args.episode}")
     sb = be.load_storyboard(sb_path)
     be.validate(sb)
+    if be.is_scroll(sb):  # 长卷模式不画定妆图、不带参考图，省钱；角色外貌用文字写进提示词
+        args.no_refs = True
     result: dict = {"done": 0, "failed": [], "fixed": [], "cost": 0.0, "spent": 0.0, "sheets": 0, "reused": []}
     cast = sb.get("cast") or {}
     style = sb.get("imageStyle") or ""

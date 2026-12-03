@@ -7,6 +7,7 @@
     npm run storyboard -- 002            读取 texts/ 里以 002 开头的 .md 文案
     npm run storyboard -- 002 --force    已有分镜时重新生成（旧文件备份为 storyboard.bak.json）
     npm run storyboard -- 002 --images 20    整集只用 20 张图，每张图对应一段较长的台词
+    npm run storyboard -- 002 --scroll   长卷模式：16:9，各张图从左到右拼成一幅长卷，约每 30 秒一张
     npm run storyboard -- 002 --style    给已有的分镜按内容重新推荐画风（只改 imageStyle）
     npm run storyboard -- 004 --series 中国历史    这一集属于系列「中国历史」：用系列的画风，文案中出现的库内人物直接沿用
 
@@ -145,6 +146,18 @@ FIXED_COUNT_NOTE = """
 - 必须正好分成用户要求的组数，各组时长尽量接近，在话题转折的地方换画面，不受 5–10 秒的限制；不要用 reuse。
 - 每组台词较长，prompt 写 60–120 字：选这组台词里最核心、最有代表性的场景来画，可以包含两三个相关的元素，但只画一个连贯的场景，不要拼贴、分格或画成多个小画面。"""
 
+# 长卷模式（--scroll）：追加在 FIXED_COUNT_NOTE 后面
+SCROLL_NOTE = """
+
+本视频是长卷模式：所有画面按顺序从左到右拼成一幅横向长卷，播放时镜头沿长卷缓慢横移。下面几条代替上面关于景别、follow 和 motion 的要求：
+- 每个画面都用平视略俯的全景，人物和主要景物集中在画面中部，不要近景、特写和仰拍、俯瞰，让各段的地平线高度一致。
+- 画面左右两侧留给开阔的旷野、远山、河水或薄雾，便于和相邻画面衔接，prompt 里不要写左右两侧画什么（会统一追加）。
+- 不写 follow 和 motion。"""
+
+# 长卷模式推荐画风时追加在 STYLE_PROMPT 的要求后面
+SCROLL_STYLE_NOTE = """
+5. 这期视频的各张插画会从左到右拼成一幅横向长卷：画风里不要写纸张、画布、绢本、装裱、边框、纸边这类载体和装饰，只写画面本身怎么画。"""
+
 
 class PlanError(Exception):
     pass
@@ -259,9 +272,9 @@ def cast_listing(cast: dict[str, str]) -> str:
 
 def plan_chunk(cfg, ctx: str, section: str, lines: list[tuple[str, float]], known: list[tuple[str, str]],
                warnings: list[str], count: int | None = None, cast: dict[str, str] | None = None,
-               prev: dict | None = None) -> list[dict]:
+               prev: dict | None = None, scroll: bool = False) -> list[dict]:
     """让大模型给一段句子分组、写提示词；count 不为空时必须正好分成 count 组。
-    prev 是本段里紧挨着这些句子的上一个画面，模型据此判断第一个画面能不能 follow。"""
+    prev 是本段里紧挨着这些句子的上一个画面，模型据此判断第一个画面能不能 follow。scroll：长卷模式。"""
     listing = "\n".join(f"{i}. [{d:.1f}s] {t}" for i, (t, d) in enumerate(lines, 1))
     existing = "，".join(f"{sid} {vis}" for sid, vis in known) or "无"
     task = f"请把下面 {len(lines)} 句正好分成 {count} 组" if count else f"请为下面 {len(lines)} 句分组"
@@ -269,6 +282,8 @@ def plan_chunk(cfg, ctx: str, section: str, lines: list[tuple[str, float]], know
     user = (f"{ctx}\n\n{cast_listing(cast or {})}\n\n当前段落：{section}\n已有画面（可以复用）：{existing}\n{prev_line}\n"
             f"{task}（编号只在本段内有效）：\n{listing}")
     system = SYSTEM_PROMPT + FIXED_COUNT_NOTE if count else SYSTEM_PROMPT
+    if scroll:
+        system += SCROLL_NOTE
 
     def check(obj) -> list[dict]:
         groups = check_groups(obj, len(lines), {sid for sid, _ in known}, cast)
@@ -284,8 +299,8 @@ def plan_chunk(cfg, ctx: str, section: str, lines: list[tuple[str, float]], know
         half = len(lines) // 2
         first, second = lines[:half], lines[half:]
         n1, n2 = be.allocate_images(count, [[d for _, d in first], [d for _, d in second]]) if count else (None, None)
-        head = plan_chunk(cfg, ctx, section, first, known, warnings, n1, cast, prev)
-        tail = plan_chunk(cfg, ctx, section, second, known, warnings, n2, cast, head[-1] if head else prev)
+        head = plan_chunk(cfg, ctx, section, first, known, warnings, n1, cast, prev, scroll)
+        tail = plan_chunk(cfg, ctx, section, second, known, warnings, n2, cast, head[-1] if head else prev, scroll)
         return head + [{**g, "from": g["from"] + half, "to": g["to"] + half} for g in tail]
     warnings.append(f"「{section}」有 {len(lines)} 句没能让模型分好（{last_error}），已按时长自动分组，提示词需要补写")
     return fallback_groups(lines, count)
@@ -428,7 +443,7 @@ def find_pronunciation(cfg, heading: str, text: str, warnings: list[str]) -> dic
     return {w: s for w, s, _ in accepted}
 
 
-def check_style(obj) -> tuple[str, str]:
+def check_style(obj, scroll: bool = False) -> tuple[str, str]:
     """返回 (画风名称, 写进 imageStyle 的完整画风)；末尾统一加上构图要求，保证给标题、字幕留出位置，图里不出字。"""
     if not isinstance(obj, dict):
         raise PlanError("输出的不是 JSON 对象")
@@ -436,19 +451,22 @@ def check_style(obj) -> tuple[str, str]:
     style = " ".join(str(obj.get("style") or "").split()).rstrip("，。,.；; ")
     if len(style) < 15:
         raise PlanError("style 没有写，或者太短")
-    return name, f"{style[:200]}，{be.STYLE_SUFFIX}"
+    return name, be.style_for_layout(style[:200], scroll)
 
 
-def design_style(cfg, heading: str, text: str, warnings: list[str], on_fail: str) -> str | None:
+def design_style(cfg, heading: str, text: str, warnings: list[str], on_fail: str, scroll: bool = False) -> str | None:
     """让大模型按文案的题材、时代和基调推荐一个画风，返回写进 imageStyle 的完整画风；没推荐出来时返回 None，
     并把 on_fail（接下来怎么办）写进提醒。"""
     print(f"正在用 {env('LLM_MODEL')} 按内容推荐画风…")
+    system = STYLE_PROMPT.replace("\n\n只输出 JSON", SCROLL_STYLE_NOTE + "\n\n只输出 JSON") if scroll else STYLE_PROMPT
     try:
-        name, style = ask_json(cfg, STYLE_PROMPT, f"视频标题：{heading}\n\n文案：\n{text[:12000]}", check_style)
+        name, style = ask_json(cfg, system, f"视频标题：{heading}\n\n文案：\n{text[:12000]}",
+                               lambda obj: check_style(obj, scroll))
     except PlanError as err:
         warnings.append(f"没能让模型推荐画风（{err}），{on_fail}")
         return None
-    print(f"  画风：{name or '（没有名称）'}——{style.removesuffix('，' + be.STYLE_SUFFIX)}")
+    suffix = be.SCROLL_STYLE_SUFFIX if scroll else be.STYLE_SUFFIX
+    print(f"  画风：{name or '（没有名称）'}——{style.removesuffix('，' + suffix)}")
     return style
 
 
@@ -540,7 +558,7 @@ def restyle_storyboard(episode: str) -> bool:
     heading = f"{sb.get('title', '')}{'——' + sb['subtitle'] if sb.get('subtitle') else ''}"
     full_text = "\n".join(t for sc in sb["scenes"] for t in sc.get("lines", []))
     warnings: list[str] = []
-    style = design_style(cfg, heading, full_text, warnings, on_fail="画风没有改动")
+    style = design_style(cfg, heading, full_text, warnings, on_fail="画风没有改动", scroll=be.is_scroll(sb))
     changed = bool(style) and style != sb.get("imageStyle")
     if changed:
         sb["imageStyle"] = style
@@ -555,10 +573,11 @@ def restyle_storyboard(episode: str) -> bool:
 
 
 def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, aspect: str,
-                      image_count: int | None = None, series: str | None = None) -> int:
+                      image_count: int | None = None, series: str | None = None, scroll: bool = False) -> int:
     """标出容易读错的词和数字 → 推荐画风、定角色表 → 配音（用于统计时长）→ 大模型分组写提示词 → 写入 storyboard.json。
     返回原本就在 images 里的图片数。image_count 不为空时，整集正好分成这么多个画面（--images）。
-    series 不为空时这一集属于这个系列：画风用系列的，人物沿用角色库里的造型；还没有这个系列时新建，画风用这一集的。"""
+    series 不为空时这一集属于这个系列：画风用系列的，人物沿用角色库里的造型；还没有这个系列时新建，画风用这一集的。
+    scroll：长卷模式，16:9，各张图从左到右拼成一幅长卷；没指定张数时大约每 30 秒一张。"""
     cfg = require_llm()
     ep_dir = be.EPISODES_DIR / episode
     sb_path = ep_dir / "storyboard.json"
@@ -581,11 +600,12 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, aspect
     warnings: list[str] = []
     pron = find_pronunciation(cfg, heading, full_text, warnings)
     if library and library.style.strip():
-        style = library.style
+        style = be.style_for_layout(library.style, scroll)
         print(f"画风：沿用系列「{series}」的画风")
     else:
         style = design_style(cfg, heading, full_text, warnings,
-                             on_fail=f"imageStyle 先空着，出图前运行 npm run storyboard -- {episode} --style 再推荐一次，或者自己填写")
+                             on_fail=f"imageStyle 先空着，出图前运行 npm run storyboard -- {episode} --style 再推荐一次，或者自己填写",
+                             scroll=scroll)
     cast = design_cast(cfg, heading, full_text, warnings, library)
     # 按替换读音后的文字合成，和之后 voice 用的缓存一致，不会重复合成
     spoken = {t: be.apply_pronunciation(t, pron)[0] for _, ts in pieces for t in ts}
@@ -604,8 +624,10 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, aspect
         else:
             current += [(t, be.line_duration(spoken[t], voice, rate)) for t in texts]
     sections.append((name, chapter_unit, current))
-    wants = iter(be.allocate_images(image_count, [[d for _, d in lines] for _, _, lines in sections if lines])
-                 if image_count is not None else [])
+    spans = [[d for _, d in lines] for _, _, lines in sections if lines]
+    if scroll and image_count is None:
+        image_count = be.scroll_count(spans)
+    wants = iter(be.allocate_images(image_count, spans) if image_count is not None else [])
     batches = [(name, chapter, chunk_section(lines, next(wants, None)) if lines else [])
                for name, chapter, lines in sections]
 
@@ -625,7 +647,8 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, aspect
             call += 1
             started = time.time()
             # 限定张数时不复用前面的图，每个画面都有自己的图
-            groups = plan_chunk(cfg, ctx, name, chunk, known if count is None else [], warnings, count, cast, prev)
+            groups = plan_chunk(cfg, ctx, name, chunk, known if count is None else [], warnings, count, cast, prev,
+                                scroll)
             for g in groups:
                 n_img += 1
                 sid = f"S{n_img:02d}"
@@ -637,9 +660,9 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, aspect
                     scene["prompt"] = g["prompt"]
                     if g["cast"]:
                         scene["cast"] = g["cast"]
-                    if g["follow"] and prev:
+                    if g["follow"] and prev and not scroll:
                         scene["follow"] = prev["id"]
-                if g["motion"]:
+                if g["motion"] and not scroll:
                     scene["motion"] = g["motion"]
                 scene["lines"] = [t for t, _ in chunk[g["from"] - 1:g["to"]]]
                 scenes.append(scene)
@@ -653,11 +676,12 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, aspect
     if sb_path.exists():
         shutil.copyfile(sb_path, ep_dir / "storyboard.bak.json")
         print("旧分镜已备份为 storyboard.bak.json")
-    be.write_json(sb_path, be.new_storyboard(md_path, voice, rate, aspect, scenes, pron, cast, style, series))
+    be.write_json(sb_path, be.new_storyboard(md_path, voice, rate, aspect, scenes, pron, cast, style, series, scroll))
     if series and (library is None or not library.style.strip()):
         created = library is None
         library = library or sr.Series(series, "", {})
-        library.style = style or ""
+        # 系列画风统一存普通模式的构图要求，长卷模式的集用时再换
+        library.style = be.style_for_layout(style, False) if style else ""
         sr.save(library)
         if created:
             print(f"已新建系列「{series}」（{be.rel(library.folder)}）" + ("，系列的画风定为这一集的画风" if style else ""))
@@ -666,11 +690,16 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, aspect
     images = [s for s in scenes if s.get("type") != "chapter"]
     reused = sum(1 for s in images if s.get("reuse"))
     print(f"已写好分镜：{be.rel(sb_path)}（{len(images)} 个画面，其中 {reused} 个复用前面的图，需要出图 {len(images) - reused} 张）")
-    if cast:
+    if cast and scroll:
+        print(f"角色表写在 storyboard.json 的 cast 里（{len(cast)} 个角色）。长卷模式不画定妆图，角色外貌用文字写进提示词")
+    elif cast:
         followed = sum(1 for s in images if s.get("follow"))
         print(f"角色表写在 storyboard.json 的 cast 里（{len(cast)} 个角色）。出场 2 个及以上画面的角色出图时会先画定妆图，"
               f"再作为参考图让人物前后一致；{followed} 个画面延续上一格的场景")
-    if image_count is not None:
+    if scroll:
+        seconds = sum(d for _, _, lines in sections for _, d in lines) / len(images)
+        print(f"长卷模式：{len(images)} 段拼成一幅长卷，平均每段约 {seconds:.0f} 秒")
+    elif image_count is not None:
         seconds = sum(d for _, _, lines in sections for _, d in lines) / len(images)
         print(f"平均每张图停留约 {seconds:.0f} 秒"
               + ("。停留超过 30 秒时，镜头推拉会慢到几乎看不出来，可以适当增加 --images" if seconds > 30 else ""))
@@ -701,6 +730,8 @@ def main() -> None:
     parser.add_argument("--rate", default="+5%", help="语速，如 +5%% 或 -10%%")
     parser.add_argument("--aspect", default="9:16", choices=sorted(be.SIZES), help="画面比例")
     parser.add_argument("--images", type=int, help="整集只用这么多张图（每张图对应一段较长的台词），不加就每 5–10 秒一张")
+    parser.add_argument("--scroll", action="store_true",
+                        help="长卷模式：16:9 横屏，各张图从左到右拼成一幅长卷，镜头沿长卷横移；不加 --images 时约每 30 秒一张")
     parser.add_argument("--style", action="store_true", help="给已有的分镜按内容重新推荐画风，只改 imageStyle（旧文件会备份）")
     parser.add_argument("--series", metavar="系列名",
                         help="这一集属于哪个系列：画风用系列的，文案中出现的库内人物直接沿用；还没有这个系列时新建。"
@@ -746,10 +777,10 @@ def main() -> None:
         be.die("没有找到 ffmpeg，请先安装（例如 winget install Gyan.FFmpeg）")
 
     stale_images = create_storyboard(args.episode, md_path, args.voice, args.rate, args.aspect, args.images,
-                                     series or None)
+                                     series or None, args.scroll)
     be.build(args.episode, build_args)
     print(f"建议先打开 {be.rel(sb_path.with_name('prompts.md'))} 看一遍画面描述，不满意的地方可以直接改 storyboard.json 或让 AI 改。")
-    hint = consistency_hint(args.episode, be.load_storyboard(sb_path)["scenes"])
+    hint = None if args.scroll else consistency_hint(args.episode, be.load_storyboard(sb_path)["scenes"])
     if hint:
         print(hint)
     if stale_images:

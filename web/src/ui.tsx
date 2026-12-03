@@ -145,7 +145,7 @@ export const SeriesPicker: React.FC<{
   );
 };
 
-/** 新写分镜时的选项：音色、语速、画面比例、图片张数、系列 */
+/** 新写分镜时的选项：音色、语速、画面形式、画面比例、图片张数、系列 */
 export const StoryboardOptionsForm: React.FC<{
   value: StoryboardOptions;
   disabled?: boolean;
@@ -160,15 +160,35 @@ export const StoryboardOptionsForm: React.FC<{
       compact={compact}
       onChange={(voice, rate) => onChange({ ...value, voice, rate })}
     />
-    <Field label="画面比例" nativeLabel={false}>
+    <div className="flex flex-col gap-1.5">
+      <span className="text-label font-extrabold">画面形式</span>
       <Segmented
-        label="画面比例"
-        value={value.aspect}
+        label="画面形式"
+        value={value.scroll ? "scroll" : "scenes"}
         disabled={disabled}
-        options={ASPECTS.map((a) => ({ value: a.id, label: a.label, title: a.note }))}
-        onChange={(aspect) => onChange({ ...value, aspect })}
+        options={[
+          { value: "scenes", label: "逐张切换" },
+          { value: "scroll", label: "横向长卷（省钱）" },
+        ]}
+        onChange={(mode) => onChange({ ...value, scroll: mode === "scroll" })}
       />
-    </Field>
+      <Hint>
+        {value.scroll
+          ? "横屏 16:9。各张图从左到右拼成一幅长卷，镜头沿长卷缓慢横移；图少（约每 30 秒一张）、不画定妆图，一集出图约 1–2 元"
+          : "每 5–10 秒换一张图，镜头缓慢推拉"}
+      </Hint>
+    </div>
+    {value.scroll ? null : (
+      <Field label="画面比例" nativeLabel={false}>
+        <Segmented
+          label="画面比例"
+          value={value.aspect}
+          disabled={disabled}
+          options={ASPECTS.map((a) => ({ value: a.id, label: a.label, title: a.note }))}
+          onChange={(aspect) => onChange({ ...value, aspect })}
+        />
+      </Field>
+    )}
     <div className="flex flex-col gap-1.5">
       <span className="text-label font-extrabold">图片张数</span>
       <div className="flex flex-wrap items-center gap-2.5">
@@ -177,10 +197,10 @@ export const StoryboardOptionsForm: React.FC<{
           value={value.images === null ? "auto" : "fixed"}
           disabled={disabled}
           options={[
-            { value: "auto", label: "自动（每 5–10 秒一张）" },
+            { value: "auto", label: value.scroll ? "自动（约每 30 秒一张）" : "自动（每 5–10 秒一张）" },
             { value: "fixed", label: "指定张数" },
           ]}
-          onChange={(mode) => onChange({ ...value, images: mode === "auto" ? null : (value.images ?? 20) })}
+          onChange={(mode) => onChange({ ...value, images: mode === "auto" ? null : (value.images ?? (value.scroll ? 10 : 20)) })}
         />
         {value.images !== null ? (
           <Input
@@ -195,7 +215,11 @@ export const StoryboardOptionsForm: React.FC<{
           />
         ) : null}
       </div>
-      <Hint>指定张数可以省钱，每张图对应一段较长的台词；开场和每一章至少 1 张，7 分钟的视频建议不少于 15 张</Hint>
+      <Hint>
+        {value.scroll
+          ? "张数越多，长卷越长、换图越勤；开场和每一章至少 1 张"
+          : "指定张数可以省钱，每张图对应一段较长的台词；开场和每一章至少 1 张，7 分钟的视频建议不少于 15 张"}
+      </Hint>
     </div>
     <SeriesPicker
       value={value.series}

@@ -8,6 +8,7 @@
     npm run make -- 002 --provider ark     指定生图平台
     npm run make -- 002 --max-cost 30      出图费用上限（默认 20 元）
     npm run make -- 002 --images 20        新写分镜时整集只用 20 张图
+    npm run make -- 002 --scroll           新写分镜时用长卷模式（16:9，各张图拼成一幅长卷，约每 30 秒一张）
     npm run make -- 002 --no-refs          出图不带参考图，角色外貌只用文字描述
     npm run make -- 004 --series 中国历史   新写分镜时这一集属于系列「中国历史」，沿用系列的画风和角色库
 
@@ -104,6 +105,8 @@ def main() -> None:
     parser.add_argument("--rate", default="+5%", help="新写分镜时使用的语速，如 +5%% 或 -10%%")
     parser.add_argument("--aspect", default="9:16", choices=sorted(be.SIZES), help="新写分镜时使用的画面比例")
     parser.add_argument("--images", type=int, help="新写分镜时，整集只用这么多张图（不加就每 5–10 秒一张）")
+    parser.add_argument("--scroll", action="store_true",
+                        help="新写分镜时用长卷模式：16:9，各张图从左到右拼成一幅长卷，不加 --images 时约每 30 秒一张")
     parser.add_argument("--series", metavar="系列名", help="新写分镜时，这一集属于哪个系列（沿用系列的画风和角色库，还没有时新建）")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9-]+", args.episode):
@@ -144,11 +147,13 @@ def main() -> None:
     stale_images = 0
     if need_storyboard:
         stale_images = gs.create_storyboard(episode, md_path, args.voice, args.rate, args.aspect, args.images,
-                                            args.series)
+                                            args.series, args.scroll)
         check_style(episode, missing_images(episode))
     else:
-        redo = f"npm run storyboard -- {episode} --force" + (f" --images {args.images}" if args.images is not None else "")
-        only_new = [flag for flag, value in (("--images", args.images), ("--series", args.series)) if value is not None]
+        redo = (f"npm run storyboard -- {episode} --force" + (f" --images {args.images}" if args.images is not None else "")
+                + (" --scroll" if args.scroll else ""))
+        only_new = [flag for flag, value in (("--images", args.images), ("--series", args.series),
+                                             ("--scroll", args.scroll or None)) if value is not None]
         print(f"已有分镜 {be.rel(sb_path)}，跳过{'（' + '、'.join(only_new) + ' 只在新写分镜时生效）' if only_new else ''}。"
               f"想让大模型重写，先运行 {redo}")
 

@@ -37,6 +37,8 @@ export type Timeline = {
   episode: string;
   title: string;
   subtitle: string;
+  /** 长卷模式：各画面的图片从左到右拼成一幅长卷；普通模式没有这一项 */
+  layout?: "scroll";
   width: number;
   height: number;
   fps: number;

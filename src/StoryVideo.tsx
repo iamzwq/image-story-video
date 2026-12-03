@@ -7,6 +7,7 @@ import { Captions } from "./components/Captions";
 import { ChapterCard } from "./components/ChapterCard";
 import { ImageScene } from "./components/ImageScene";
 import { Overlay } from "./components/Overlay";
+import { ScrollScenes } from "./components/ScrollScenes";
 import { Cover } from "./Cover";
 import type { StoryProps } from "./types";
 
@@ -31,7 +32,8 @@ export const StoryVideo: React.FC<StoryProps> = ({ episode, timeline }) => {
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#0d0b09" }}>
-      {timeline.scenes.map((scene, i) => {
+      {timeline.layout === "scroll" ? <ScrollScenes timeline={timeline} /> : null}
+      {timeline.layout === "scroll" ? null : timeline.scenes.map((scene, i) => {
         const from = Math.round(scene.start * fps);
         const length = Math.max(1, Math.round(scene.end * fps) - from);
         // 每个画面多停留一个淡入时长，让下一个画面叠在它上面淡入，形成交叉淡化

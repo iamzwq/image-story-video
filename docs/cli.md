@@ -45,7 +45,7 @@ npm run make -- 002
 | `--output <路径>` | 成片保存位置，封面存在同一个文件夹（`<文件名>-cover.jpg`） | `out/<集数>.mp4` |
 | `--workers <数量>` | 出图时同时发出的请求数 | `2` |
 | `--no-refs` | 出图不带参考图，同 images | 带参考图 |
-| `--script`、`--voice`、`--rate`、`--aspect`、`--images`、`--series` | 同 storyboard，只在新写分镜时生效 | — |
+| `--script`、`--voice`、`--rate`、`--aspect`、`--images`、`--scroll`、`--series` | 同 storyboard，只在新写分镜时生效 | — |
 
 已经有分镜时 make 直接沿用。分镜如果是草稿（没有提示词）或者没有画风，make 一开始就会停下，并提示怎么补。
 
@@ -60,6 +60,7 @@ npm run make -- 002
 | `--rate <语速>` | 如 `+10%`；放慢时写成 `--rate=-10%` | `+5%` |
 | `--aspect <比例>` | `9:16`、`16:9`、`1:1`、`3:4` | `9:16` |
 | `--images <张数>` | 整集只用这么多张图，每张对应一段较长的台词。开场和每章至少 1 张，7 分钟的视频建议不少于 15 张 | 每 5–10 秒一张 |
+| `--scroll` | 长卷模式（见 README 的「[长卷模式](../README.md#长卷模式)」）：固定 16:9，各张图从左到右拼成一幅长卷，不画定妆图、不带参考图。不加 `--images` 时约每 30 秒一张 | 普通模式 |
 | `--series <系列名>` | 这一集属于哪个系列：画风用系列的，文案中出现的库内人物直接沿用（见「[npm run series](#npm-run-series系列角色库)」）。还没有这个系列时新建，画风用这一集的。重写分镜（`--force`）时不写就沿用原来的系列 | 不属于系列 |
 | `--no-series` | 重写分镜时不再属于原来的系列 | — |
 
@@ -83,7 +84,7 @@ npm run make -- 002
 | --- | --- |
 | `--redraft` | 按文案重新生成草稿，提示词会清空（旧文件备份为 storyboard.bak.json） |
 | `--fill-missing` | 还没有图片的分镜暂时用相邻画面的图片，和 make 导出前一样（网页版导出时用） |
-| `--script`、`--voice`、`--rate`、`--aspect`、`--images` | 同 storyboard，只在生成新草稿时生效；已有分镜的音色、语速、比例直接改 storyboard.json |
+| `--script`、`--voice`、`--rate`、`--aspect`、`--images`、`--scroll` | 同 storyboard，只在生成新草稿时生效；已有分镜的音色、语速、比例直接改 storyboard.json |
 
 分镜写好后再改 .md 文案，脚本只提示两边哪里不一致，不会覆盖分镜。
 
@@ -106,7 +107,7 @@ npm run make -- 002
 
 出图前会显示张数和预计费用，输入 `y` 才开始。审核没通过或失败的不收费，结束时会列出编号，改好 `prompt` 后用 `--only` 重画。
 
-**人物前后一致**：分镜有角色表时，全集出场 2 个及以上画面的角色会先各画一张定妆图（`images/cast/角色名.jpg`），之后每个分镜把出场角色的定妆图、以及 `follow` 指向的上一格画面作为参考图一起传给生图接口；只出场 1 个画面的角色不新画定妆图，外貌直接写进提示词。
+**人物前后一致**：分镜有角色表时，全集出场 2 个及以上画面的角色会先各画一张定妆图（`images/cast/角色名.jpg`），之后每个分镜把出场角色的定妆图、以及 `follow` 指向的上一格画面作为参考图一起传给生图接口；只出场 1 个画面的角色不新画定妆图，外貌直接写进提示词。长卷模式不画定妆图、不带参考图，和加了 `--no-refs` 一样。
 
 - 支持参考图的模型：Seedream 4.0 及以上、qwen-image-3.0（每次最多 3 张）、qwen-image-2.x；`z-image-turbo` 不支持。
 - 定妆图不满意：删掉 `images/cast/` 里对应的图，或者改 `cast` 里的外貌（改了外貌或画风会自动重画），再用 `--only` 重画用到这个角色的分镜。也可以按角色名放一张自己准备的图，不会被覆盖。
@@ -157,7 +158,7 @@ uvx --from edge-tts edge-tts --list-voices | Select-String zh-CN   # 查看中�
 npm run lint                                         # 改过 src/ 之后检查视频模板代码
 ```
 
-render、still 的集数要写在最前面，后面的参数原样交给 Remotion（见 [remotion render](https://www.remotion.dev/docs/cli/render) 的参数说明）。它们先单独打包视频模板，再只放进这一集用到的配音和图片（同一个磁盘上用硬链接，不占空间），用完就删，集数再多导出也不会变慢。不要直接运行 `npx remotion render`：它会把整个 public 文件夹（所有集的图片和配音）复制一份，设置了数据目录时还找不到素材。
+render、still 的集数要写在最前面，后面的参数原样交给 Remotion（见 [remotion render](https://www.remotion.dev/docs/cli/render) 的参数说明）。导出视频默认加 `--crf=23`（Remotion 默认是画质更高的 18；画面是缓慢移动的插画，看不出差别，文件小一半以上）；自己写了 `--crf` 或 `--video-bitrate` 时以你写的为准。它们先单独打包视频模板，再只放进这一集用到的配音和图片（同一个磁盘上用硬链接，不占空间），用完就删，集数再多导出也不会变慢。不要直接运行 `npx remotion render`：它会把整个 public 文件夹（所有集的图片和配音）复制一份，设置了数据目录时还找不到素材。
 
 ## 修改视频内容
 
@@ -173,7 +174,8 @@ render、still 的集数要写在最前面，后面的参数原样交给 Remotio
 | 句间停顿 | `pauses`（秒）：`line` 是同一画面的两句之间，`scene` 是换图时 |
 | 某张图停太久或太短 | 把 `lines` 拆到新分镜（起个新编号如 `S12b`，配同名图片），或合并到相邻分镜 |
 | 重复使用前面的图 | `"reuse": "S07"` |
-| 镜头运动 | `motion`：`zoomIn` `zoomOut` `panLeft` `panRight` `panUp` `panDown`，不写就自动轮换 |
+| 镜头运动 | `motion`：`zoomIn` `zoomOut` `panLeft` `panRight` `panUp` `panDown`，不写就自动轮换（长卷模式不用） |
+| 长卷模式 | `"layout": "scroll"`，`aspect` 要是 `"16:9"`；普通模式删掉 `layout`。换模式后提示词和画风末尾的构图要求不一样，最好用 `--scroll` 重写分镜 |
 | 背景音乐 | 音乐放进该集文件夹，设置 `"bgm": {"file": "bgm.mp3", "volume": 0.08}` |
 | 画风 | `imageStyle`，拼在每条提示词末尾。是空的就没法出图：运行 `npm run storyboard -- 002 --style` 让大模型推荐，或者自己写 |
 | 不希望出现的东西 | `negativePrompt`，只有千问生图的 3.0、2.0 系列会用；其他模型要写进 `imageStyle` |
@@ -192,7 +194,7 @@ render、still 的集数要写在最前面，后面的参数原样交给 Remotio
 
 **以前写的分镜，人物前后不一致？** 角色表是新写分镜时才有的。用 `npm run storyboard -- 002 --force` 重写分镜，再用 `npm run images -- 002 --force` 全部重画（分镜编号会重排，会重新收费）。只想换画风的话，用 `--style`。
 
-**想少出几张图？** 新写分镜时加 `--images`，如 `npm run make -- 002 --images 20`。已有分镜的要先运行 `npm run storyboard -- 002 --force --images 20`，原来的图片对不上，要重画。
+**想少出几张图？** 新写分镜时加 `--images`，如 `npm run make -- 002 --images 20`；或者用长卷模式 `--scroll`（约每 30 秒一张）。已有分镜的要先运行 `npm run storyboard -- 002 --force --images 20`，原来的图片对不上，要重画。
 
 **换音色？** 新写分镜时加 `--voice`，已有分镜改 storyboard.json 的 `voice`。
 
