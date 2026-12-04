@@ -10,7 +10,7 @@
     npm run storyboard -- 002 --style    给已有的分镜按内容重新推荐画风（只改 imageStyle）
 
 大模型在 .env 里配置（LLM_BASE_URL / LLM_API_KEY / LLM_MODEL），任何兼容 OpenAI 协议的服务都可以。
-模型先按内容推荐画风、定角色表（反复出现的人物和他们固定的外貌），再决定「哪几句合成一个画面」和每个画面的描述、提示词，
+模型先按内容推荐画风、定角色表（戏份最重的几个人物和他们固定的外貌），再决定「哪几句合成一个画面」和每个画面的描述、提示词，
 并标出容易读错的词和带数字的说法（写进 pronunciation，只影响配音）；台词原文由脚本保留，不会被改写。
 各个画面的图片会从左到右拼成一幅横向长卷（16:9）。
 """
@@ -36,7 +36,7 @@ from api_common import ApiError, LLMError, chat, llm_settings, missing_llm_vars 
 from envfile import env, load_env  # noqa: E402
 
 CHUNK_GROUPS = 12  # 一段的组数超过这个数才拆成几次请求
-MAX_CAST = 12  # 角色表最多几个角色
+MAX_CAST = 6  # 角色表最多几个角色；带参考图出图时每个角色要多画一张定妆图
 HANZI_RE = re.compile(r"[\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003134f]+")
 # 核对数字念法时用：汉字数字和单位
 CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "幺": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
@@ -76,11 +76,11 @@ STYLE_PROMPT = """你是短视频的美术指导。下面是一期短视频的�
 只输出 JSON，不要输出解释，格式：
 {"name":"……","style":"……"}"""
 
-CAST_PROMPT = """你是插画的人物设计师。下面是一期短视频的完整文案，视频由十几张插画从左到右拼成一幅长卷。为了让同一个人物在不同画面里长得一样，请列出需要在多个画面里出现的人物，给每个人物定一份固定的外貌设定。
+CAST_PROMPT = """你是插画的人物设计师。下面是一期短视频的完整文案，视频由若干张插画从左到右拼成一幅长卷，每张图对应一段口播（张数见文案前面）。为了让主要人物在不同画面里长得一样，请挑出戏份最重、会在多张画面里出现的人物，给每个人物定一份固定的外貌设定。每个角色出图时可能要先画一张定妆图，所以宁少勿多。
 
 要求：
-1. 只列需要在两个以上画面里画出来的具体人物：有名有姓的人物（如秦始皇、魏忠贤），以及贯穿一段内容的类型人物（如某个朝代的皇帝、某个藩镇的节度使）。文案泛泛讲道理时反复出现的类型人物（如泛指的「皇帝」），也可以设定一个固定形象。只出现一次的人物，以及群臣、士兵、百姓这类群像不要列。通常 3–10 个，没有就输出空列表。
-2. 同一个称呼在文中指不同时代的不同人时（例如先讲东汉的皇帝，后讲明朝的皇帝），要拆成不同的角色，名字里写明时代或身份，例如「东汉少年皇帝」「明熹宗」。
+1. 只列主角级的具体人物：文案围绕他展开、在多段内容里都是画面主体的有名有姓的人物（如秦始皇、魏忠贤），或贯穿多段内容的类型人物（如某个朝代的皇帝）。顺带一提、只在一两句里出场的人物，以及群臣、士兵、百姓这类群像都不要列，分镜里用文字描述就够了。数量不能超过文案前面给的上限，按戏份从多到少排列；没有就输出空列表。
+2. 同一个称呼在文中指不同时代的不同人，而且都是主角级人物时（例如先讲东汉的皇帝，后讲明朝的皇帝），要拆成不同的角色，名字里写明时代或身份，例如「东汉少年皇帝」「明熹宗」。
 3. name：角色名，2–10 个字，不能重复。分镜提示词会直接用这个名字指代人物。
 4. look：外貌设定，40–80 字，只写看得见、而且在各个画面里都不变的特征：性别、年龄段、脸型五官、发型胡须、体型，以及服饰的款式、主色和标志性配饰。服饰要符合人物所处的历史时期。不写动作、表情、场景和画风。
 5. 各角色的年龄、体型和服饰主色要有明显区别，一眼能分清。
@@ -417,8 +417,13 @@ def clean_name(value) -> str:
     return name.replace("(", "（").replace(")", "）")
 
 
-def check_cast(obj) -> dict[str, str]:
-    """返回 {角色名: 外貌设定}。"""
+def cast_limit(image_count: int) -> int:
+    """角色表的上限：一个角色值得固定形象，至少要占两三张画面，所以大约每 3 张图一个角色。"""
+    return min(MAX_CAST, max(1, image_count // 3))
+
+
+def check_cast(obj, limit: int = MAX_CAST) -> dict[str, str]:
+    """返回 {角色名: 外貌设定}，最多 limit 个（模型按戏份排好了序，多出来的从后面去掉）。"""
     items = obj.get("cast") if isinstance(obj, dict) else obj
     if not isinstance(items, list):
         raise PlanError("没有 cast 数组")
@@ -434,16 +439,18 @@ def check_cast(obj) -> dict[str, str]:
             continue
         stems.add(stem)
         cast[name] = look
-        if len(cast) == MAX_CAST:
+        if len(cast) == limit:
             break
     return cast
 
 
-def design_cast(cfg, heading: str, text: str, warnings: list[str]) -> dict[str, str]:
-    """让大模型列出反复出现的人物并固定外貌，返回 {角色名: 外貌设定}。"""
-    print(f"正在用 {env('LLM_MODEL')} 设计角色表（反复出现的人物和他们固定的外貌）…")
+def design_cast(cfg, heading: str, text: str, image_count: int, warnings: list[str]) -> dict[str, str]:
+    """让大模型列出戏份最重的几个人物并固定外貌，返回 {角色名: 外貌设定}。"""
+    limit = cast_limit(image_count)
+    print(f"正在用 {env('LLM_MODEL')} 设计角色表（主要人物和他们固定的外貌，最多 {limit} 个）…")
+    user = f"视频标题：{heading}\n画面张数：{image_count}\n角色上限：{limit} 个\n\n文案：\n{text[:12000]}"
     try:
-        cast = ask_json(cfg, CAST_PROMPT, f"视频标题：{heading}\n\n文案：\n{text[:12000]}", check_cast)
+        cast = ask_json(cfg, CAST_PROMPT, user, lambda obj: check_cast(obj, limit))
     except PlanError as err:
         warnings.append(f"没能让模型设计角色表（{err}），cast 是空的，同一人物在不同画面里可能长得不一样")
         return {}
@@ -508,7 +515,6 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, image_
     pron = find_pronunciation(cfg, heading, full_text, warnings)
     style = design_style(cfg, heading, full_text, warnings,
                          on_fail=f"imageStyle 先空着，出图前运行 npm run storyboard -- {episode} --style 再推荐一次，或者自己填写")
-    cast = design_cast(cfg, heading, full_text, warnings)
     # 按替换读音后的文字合成，和之后 voice 用的缓存一致，不会重复合成
     spoken = {t: be.apply_pronunciation(t, pron)[0] for _, ts in pieces for t in ts}
     be.synth_all(list(spoken.values()), voice, rate)
@@ -527,7 +533,10 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, image_
             current += [(t, be.line_duration(spoken[t], voice, rate)) for t in texts]
     sections.append((name, chapter_unit, current))
     spans = [[d for _, d in lines] for _, _, lines in sections if lines]
-    wants = iter(be.allocate_images(image_count or be.auto_image_count(spans), spans))
+    allocated = be.allocate_images(image_count or be.auto_image_count(spans), spans)
+    # 角色表的上限看画面张数，所以等配音算出时长、定好张数后再设计
+    cast = design_cast(cfg, heading, full_text, sum(allocated), warnings)
+    wants = iter(allocated)
     batches = [(name, chapter, chunk_section(lines, next(wants)) if lines else [])
                for name, chapter, lines in sections]
 
