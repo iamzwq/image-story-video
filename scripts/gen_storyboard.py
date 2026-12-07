@@ -335,7 +335,8 @@ def plan_chunk(cfg, ctx: str, section: str, lines: list[tuple[str, float]], warn
 
 def chunk_section(lines: list[tuple[str, float]], want: int) -> list[tuple[list[tuple[str, float]], int]]:
     """把一段的句子切成几次请求，返回 [(句子, 这次要分成的组数)]。want 是这一段的画面数。
-    除了画面数，也受单次句子数（CHUNK_LINES）和字数（CHUNK_CHARS）约束，避免长视频少图时一次发上百句导致编号出错。"""
+    除了画面数，也受单次句子数（CHUNK_LINES）和字数（CHUNK_CHARS）约束，避免长视频少图时一次发上百句导致编号出错。
+    先定好每批分配的图数，再按图数比例切分时长，确保最终每张图的停留时长均匀。"""
     if want <= 1:
         return [(lines, 1)]
     total_chars = sum(len(t) for t, _ in lines)
@@ -350,9 +351,10 @@ def chunk_section(lines: list[tuple[str, float]], want: int) -> list[tuple[list[
     )
     if parts <= 1:
         return [(lines, want)]
-    ranges = be.even_groups([d for _, d in lines], parts)
+    base, rem = divmod(want, parts)
+    counts = [base + (1 if k < rem else 0) for k in range(parts)]
+    ranges = be.weighted_groups([d for _, d in lines], counts)
     chunks = [lines[a - 1:b] for a, b in ranges]
-    counts = be.allocate_images(want, [[d for _, d in c] for c in chunks])
     return list(zip(chunks, counts))
 
 
@@ -485,22 +487,34 @@ def split_text_chunks(text: str, max_chars: int) -> list[str]:
 
 def find_pronunciation(cfg, heading: str, text: str, warnings: list[str]) -> dict[str, str]:
     """让大模型标出容易读错的词和带数字的说法，返回写进 pronunciation 的 {原文: 配音念的文字}。
-    长文案自动分块审校再合并并用全文校验，避免后半段漏标或不同语境冲突。"""
+    长文案自动分块审校：每块先用全文做拼音/数字合法性校验，再跨块合并并排除有歧义的词，避免非法幻觉误杀正确建议。"""
     chunks = split_text_chunks(text, PRONOUNCE_CHUNK_CHARS)
     suffix = f"（分 {len(chunks)} 段审校）" if len(chunks) > 1 else ""
     print(f"正在用 {env('LLM_MODEL')} 找出容易读错的词和数字{suffix}…")
-    raw_items: list[dict] = []
+    valid_by_word: dict[str, tuple[str, str]] = {}  # word -> (say, pinyin)
+    conflicts: set[str] = set()
+    all_rejected: list[str] = []
     failed_chunks = 0
     for idx, chunk in enumerate(chunks, 1):
         part_tag = f"（第 {idx}/{len(chunks)} 段）" if len(chunks) > 1 else ""
         try:
-            def extract_words(obj):
-                items = obj.get("words") if isinstance(obj, dict) else obj
-                if not isinstance(items, list):
-                    raise PlanError("没有 words 数组")
-                return [item for item in items if isinstance(item, dict)]
+            def check_part(obj):
+                return check_pronunciation(obj, text)
 
-            raw_items.extend(ask_json(cfg, PRONOUNCE_PROMPT, f"视频标题：{heading}{part_tag}\n\n文案：\n{chunk}", extract_words))
+            part_accepted, part_rejected = ask_json(
+                cfg, PRONOUNCE_PROMPT, f"视频标题：{heading}{part_tag}\n\n文案：\n{chunk}", check_part,
+            )
+            for reason in part_rejected:
+                if reason not in all_rejected:
+                    all_rejected.append(reason)
+            for w, s, p in part_accepted:
+                if w in conflicts:
+                    continue
+                if w in valid_by_word and valid_by_word[w][0] != s:
+                    del valid_by_word[w]
+                    conflicts.add(w)
+                else:
+                    valid_by_word[w] = (s, p)
         except PlanError as err:
             failed_chunks += 1
             if len(chunks) == 1:
@@ -509,19 +523,7 @@ def find_pronunciation(cfg, heading: str, text: str, warnings: list[str]) -> dic
             warnings.append(f"第 {idx}/{len(chunks)} 段读音审校失败（{err}），这一段可能需要自己检查读音")
     if failed_chunks == len(chunks):
         return {}
-    # 长文不同段落若把同一个词标出不同念法，说明该词在全文有歧义，跳过并提醒用户人工处理
-    seen_say: dict[str, str] = {}
-    conflicts: set[str] = set()
-    for item in raw_items:
-        w = str(item.get("word") or "").strip()
-        s = str(item.get("say") or "").strip()
-        if w and s:
-            if w in seen_say and seen_say[w] != s:
-                conflicts.add(w)
-            else:
-                seen_say[w] = s
-    filtered = [item for item in raw_items if str(item.get("word") or "").strip() not in conflicts]
-    accepted, rejected = check_pronunciation({"words": filtered}, text)
+    accepted = [(w, s, p) for w, (s, p) in valid_by_word.items()]
     if conflicts:
         warnings.append(f"这些词在全文不同位置读法可能不同，未自动替换，建议用更长词组手动写进 pronunciation：{'、'.join(sorted(conflicts))}")
     if accepted:
@@ -529,8 +531,8 @@ def find_pronunciation(cfg, heading: str, text: str, warnings: list[str]) -> dic
               + "、".join(f"{w}→{s}" + (f"（{p}）" if p else "") for w, s, p in accepted))
     else:
         print("  没有找到需要纠正读音的词和数字")
-    if rejected:
-        warnings.append(f"这些读音建议没有采用，需要的话自己写进 pronunciation：{'；'.join(rejected)}")
+    if all_rejected:
+        warnings.append(f"这些读音建议没有采用，需要的话自己写进 pronunciation：{'；'.join(all_rejected)}")
     return {w: s for w, s, _ in accepted}
 
 
@@ -695,7 +697,6 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, image_
         merged = be.merge_sections(spans, total_images)
         print(f"正在用 {env('LLM_MODEL')} 写分镜（{len(spans)} 段内容共用 {total_images} 张画，按合并组逐幅生成）…")
         planned: dict[int, tuple[str, int, dict]] = {}
-        prev: dict | None = None
         for call, group in enumerate(merged, 1):
             n_img += 1
             base_id = f"S{n_img:02d}"
@@ -703,8 +704,8 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, image_
             group_label = " + ".join(sections[si][0] for si in sec_indices)
             group_lines = [line for si in sec_indices for line in sections[si][2]]
             started = time.time()
-            res = plan_single(cfg, ctx, group_label, group_lines, warnings, cast, prev)
-            prev = res
+            # 每组已跨越独立章节，不把上一章的地点光线强行带到下一章
+            res = plan_single(cfg, ctx, group_label, group_lines, warnings, cast, prev=None)
             for pos, si in enumerate(sec_indices):
                 planned[si] = (base_id, pos, res)
             print(f"  [{call}/{len(merged)}] {group_label}：{len(group_lines)} 句 → {base_id}（{time.time() - started:.0f} 秒）")

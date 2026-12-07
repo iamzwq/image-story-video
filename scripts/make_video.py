@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import shutil
 import subprocess
@@ -167,7 +168,7 @@ def main() -> None:
     with rd.Bundle(episode, node) as bundle:  # 视频和封面共用一份打包
         dur = float(bundle.timeline.get("duration") or 0)
         fps_val = int(bundle.timeline.get("fps") or 30)
-        total_frames = max(1, int(round(dur * fps_val)))
+        total_frames = max(1, math.ceil(dur * fps_val))
         print(f"正在导出 {be.rel(output)}（约 {dur / 60:.1f} 分钟，{fps_val} fps，共 {total_frames} 帧）…", flush=True)
         if not bundle.render(output):
             be.die("导出视频失败，请查看上面的报错信息")

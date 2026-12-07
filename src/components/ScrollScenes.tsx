@@ -94,9 +94,14 @@ const cameraKeys = (
     // 上一段的结束时间就是它后面那个画面的开始时间，对不上说明中间有章节卡
     const afterChapter = prev !== undefined && seg.start - prev.seg.end > 0.3;
     const beforeChapter = next !== undefined && next.seg.start - seg.end > 0.3;
-    const start = i === 0 ? 0 : afterChapter || sameAsPrev ? seg.start : seg.start + TRANSITION / 2;
-    const end = !next ? duration : beforeChapter || sameAsNext ? seg.end : next.seg.start - TRANSITION / 2;
-    const safeEnd = Math.max(start + 0.01, end);
+    const rawStart = i === 0 ? 0 : seg.start;
+    const rawEnd = !next ? duration : beforeChapter || sameAsNext ? seg.end : next.seg.start;
+    const rawDur = Math.max(0.02, rawEnd - rawStart);
+    // 极短画面（< TRANSITION）按本段时长收缩过渡半宽，保证关键帧时间严格单调递增、不倒挂
+    const leadPad = i === 0 || afterChapter || sameAsPrev ? 0 : Math.min(TRANSITION / 2, rawDur * 0.4);
+    const tailPad = !next || beforeChapter || sameAsNext ? 0 : Math.min(TRANSITION / 2, rawDur * 0.4);
+    const start = rawStart + leadPad;
+    const safeEnd = Math.max(start + 0.01, rawEnd - tailPad);
     const dur = safeEnd - start;
 
     const stripLeft = stripIndex * step;
@@ -106,13 +111,14 @@ const cameraKeys = (
     const x1 = clampX(stripLeft + slack * rangeEnd);
     const phase = (stripIndex + partIndex) % 2;
     const entryEase = i > 0 && !sameAsPrev ? easeCubic : easeSin;
+    const prevKey = sameAsPrev && keys.length ? keys[keys.length - 1] : null;
 
     if (dur <= LONG_STAY) {
       // 较短停留（如 30 秒左右）：沿长卷缓慢右移 + 柔和单程微推/微拉
-      const s0 = !sameAsPrev && i > 0 ? 1.0 : phase === 0 ? 1.0 : 1.05;
-      const s1 = phase === 0 ? 1.06 : 1.0;
-      const y0 = !sameAsPrev ? 0 : (phase === 0 ? -1 : 1) * maxY * 0.25;
-      const y1 = (phase === 0 ? -1 : 1) * maxY * 0.25;
+      const s0 = prevKey ? prevKey.scale : i > 0 ? 1.0 : phase === 0 ? 1.0 : 1.05;
+      const s1 = s0 > 1.03 ? 1.0 : 1.06;
+      const y0 = prevKey ? prevKey.y : 0;
+      const y1 = (y0 >= 0 ? -1 : 1) * maxY * 0.25;
       keys.push({ t: start, x: x0, y: y0, scale: s0, easing: entryEase });
       keys.push({ t: safeEnd, x: x1, y: y1, scale: s1, easing: easeSin });
       return;
@@ -121,26 +127,33 @@ const cameraKeys = (
     // 长停留（如 75–170 秒）：拆成多个约 30 秒的运镜节拍，推拉缩放与缓慢横纵游走结合，避免静态 PPT 感
     const beats = Math.min(5, Math.max(2, Math.round(dur / BEAT_SECONDS)));
     const sway = Math.min(slack * 0.28, Math.max(60, (x1 - x0) * 0.35));
+    const startHigh = prevKey ? prevKey.scale > 1.05 : false;
     for (let k = 0; k <= beats; k++) {
       const p = k / beats;
       const t = start + dur * p;
       const isFirst = k === 0;
       const isLast = k === beats;
-      // 缩放：在 1.0 ~ MAX_EXTRA_SCALE 之间按节拍交替推拉；进出换图边缘保持克制避免突兀
+      // 缩放：在 1.0 ~ MAX_EXTRA_SCALE 之间按节拍交替推拉；同幅画续接时直接继承上一段终点，避免 1 帧硬跳
       let scale: number;
       if (isFirst) {
-        scale = !sameAsPrev ? 1.0 : phase === 0 ? 1.02 : 1.08;
+        scale = prevKey ? prevKey.scale : 1.0;
       } else if (isLast) {
-        scale = (k + phase) % 2 === 1 ? 1.09 : 1.01;
+        scale = (k % 2 === 1) !== startHigh ? 1.09 : 1.01;
       } else {
-        scale = (k + phase) % 2 === 1 ? MAX_EXTRA_SCALE : 1.02;
+        scale = (k % 2 === 1) !== startHigh ? MAX_EXTRA_SCALE : 1.02;
       }
       // 水平：整体从 x0 推进到 x1，中间节拍叠加柔和起伏以增加视觉行程，严格限制在本幅画安全范围内
       const baseX = x0 + (x1 - x0) * p;
       const offsetX = isFirst || isLast ? 0 : (k % 2 === 1 ? 1 : -1) * (phase === 0 ? 1 : -1) * sway;
       const x = Math.min(xMax, Math.max(xMin, baseX + offsetX));
-      // 垂直：在 ±maxY 范围内轻缓俯仰，起止收敛到中心附近
-      const y = isFirst ? 0 : isLast ? (phase === 0 ? -0.25 : 0.25) * maxY : ((k + phase) % 2 === 1 ? -1 : 1) * maxY;
+      // 垂直：在 ±maxY 范围内轻缓俯仰，同幅画续接时沿用上一段终点
+      const y = isFirst
+        ? prevKey
+          ? prevKey.y
+          : 0
+        : isLast
+          ? (phase === 0 ? -0.25 : 0.25) * maxY
+          : ((k + phase) % 2 === 1 ? -1 : 1) * maxY;
       keys.push({
         t,
         x,

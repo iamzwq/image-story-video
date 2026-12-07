@@ -570,6 +570,7 @@ def default_fps() -> int:
                 return v
         except ValueError:
             pass
+        print(f"注意：VIDEO_FPS={raw!r} 无效（应为 15–60 之间的整数），已回退为默认 {DEFAULT_FPS} fps")
     return DEFAULT_FPS
 
 
@@ -609,19 +610,30 @@ def new_storyboard(md_path: Path, voice: str, rate: str, scenes: list[dict],
     }
 
 
-def even_groups(durations: list[float], count: int) -> list[tuple[int, int]]:
-    """把相邻的句子按顺序正好分成 count 组，各组时长尽量接近。返回 [(起, 止)]，句子编号从 1 开始、包含两端。"""
+def weighted_groups(durations: list[float], weights: list[int]) -> list[tuple[int, int]]:
+    """把相邻句子按 weights 的时长权重切成 len(weights) 组，且第 k 组至少有 weights[k] 句。
+    返回 [(起, 止)]，句子编号从 1 开始、包含两端。"""
     ends, total = [], 0.0
     for d in durations:
         total += d
         ends.append(total)
+    w_total = sum(weights)
     edges = [0]
-    for j in range(1, count):
-        # 每组至少一句，还要给后面的每组各留一句
-        edges.append(min(range(edges[-1] + 1, len(durations) - count + j + 1),
-                         key=lambda i: abs(ends[i - 1] - total * j / count)))
+    w_acc = 0
+    for j in range(len(weights) - 1):
+        w_acc += weights[j]
+        remain = sum(weights[j + 1:])
+        lo = edges[-1] + weights[j]
+        hi = len(durations) - remain
+        target = total * w_acc / w_total
+        edges.append(min(range(lo, hi + 1), key=lambda i: abs(ends[i - 1] - target)))
     edges.append(len(durations))
-    return [(edges[i] + 1, edges[i + 1]) for i in range(count)]
+    return [(edges[i] + 1, edges[i + 1]) for i in range(len(weights))]
+
+
+def even_groups(durations: list[float], count: int) -> list[tuple[int, int]]:
+    """把相邻的句子按顺序正好分成 count 组，各组时长尽量接近。返回 [(起, 止)]，句子编号从 1 开始、包含两端。"""
+    return weighted_groups(durations, [1] * count)
 
 
 def check_image_count(total: int, sizes: list[int]) -> None:
@@ -799,7 +811,7 @@ def validate(sb: dict) -> None:
     if not isinstance(scenes, list) or not scenes:
         die("storyboard.json 里没有 scenes")
     seen: set[str] = set()
-    own_images: set[str] = set()
+    last_own: str | None = None
     for sc in scenes:
         sid = sc.get("id")
         if not sid or sid in seen:
@@ -811,10 +823,10 @@ def validate(sb: dict) -> None:
         if ref is not None:
             if sc.get("type") == "chapter":
                 die(f"章节卡 {sid} 不能设置 imageFrom")
-            if not isinstance(ref, str) or ref not in own_images:
-                die(f"{sid} 的 imageFrom 必须指向前面已有独立画面的分镜编号（实际为 {ref!r}）")
+            if not isinstance(ref, str) or ref != last_own:
+                die(f"{sid} 的 imageFrom 必须指向紧邻的前一个独立画面（期望 {last_own!r}，实际为 {ref!r}）")
         elif sc.get("type") != "chapter":
-            own_images.add(sid)
+            last_own = sid
     cast = sb.get("cast") or {}
     if not isinstance(cast, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, str)
                                              for k, v in cast.items()):
@@ -1070,7 +1082,9 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
             nxt = next((real[j] for j in range(i + 1, len(real)) if real[j]), None)
             if prev or nxt:
                 s["image"] = prev or nxt
-                filled.append(s["id"])
+                src_id = s.get("imageFrom") or s["id"]
+                if src_id not in filled:
+                    filled.append(src_id)
 
     bgm = None
     if sb.get("bgm") and sb["bgm"].get("file"):

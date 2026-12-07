@@ -292,7 +292,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
           <StepCard tag="下一步" title="补全分镜">
             <p>
               现在的分镜是按配音时长自动分组的草稿，还没有出图提示词{detail.hasStyle ? "" : "和画风"}
-              。可以让 AI 写分镜（会覆盖草稿），也可以在下面逐个画面填写提示词{detail.hasStyle ? "" : "，并在「整体设置」里填写画风"}。
+              。点下面让 AI 自动补全分镜和画面描述（会覆盖草稿）。
             </p>
             <Actions>
               <Button variant="primary" disabled={jobsBlocked} onClick={() => startJob("storyboard", savedOptions)}>
@@ -309,7 +309,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
           <StepCard tag="下一步" title="出图">
             <p>
               {have ? `已有 ${have}/${need} 张图。` : `一共要画 ${need} 张图。`}
-              不满意的图，改好画风或提示词后点画面上的「重画」。
+              不满意的图可以直接点画面上的「重画」，或在「整体设置」里换个画风后全部重画。
             </p>
             {!detail.hasStyle ? (
               <Alert tone="warn">
@@ -499,19 +499,16 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
             <>
               <StoryboardSettings
                 sb={sb}
-                castImages={detail.castImages}
                 locked={locked}
                 defaultOpen={have === 0}
                 onUpdate={update}
                 onRestyle={restyle}
-                onZoom={(url, alt) => setDialog({ kind: "zoom", url, alt })}
               />
               <SceneList
                 detail={detail}
                 sb={sb}
                 locked={locked}
                 jobsBlocked={jobsBlocked}
-                onUpdate={update}
                 onRedraw={(sceneId) => openImages({ mode: "only", ids: sceneId, title: `重画 ${sceneId}` })}
                 onZoom={(url, alt) => setDialog({ kind: "zoom", url, alt })}
               />
@@ -558,7 +555,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
 
       {dirty ? (
         <div className="fixed right-0 bottom-0 left-0 z-20 flex flex-wrap items-center gap-3 border-t-2 border-ink bg-main px-4 py-3 md:left-sidebar md:px-8">
-          <span className="font-semibold">有未保存的修改。保存后会更新配音和时间线（改了台词、读音或音色才会重新配音）。</span>
+          <span className="font-semibold">有未保存的修改。保存后会更新配音和时间线（改了音色或语速才会重新配音）。</span>
           <span className="flex-1" />
           <Button disabled={saving} onClick={discard}>
             <Undo2 />
@@ -702,7 +699,7 @@ const ScriptCard: React.FC<{
       <Disclosure title="文案" meta={detail.script?.name ?? "没有找到文案文件"}>
         <div className="flex flex-col gap-3">
           <Hint>
-            分镜写好后，视频内容以分镜为准：只改个别台词，直接在上面的画面里改。想按改过的文案整个重写，先在这里改好文案，再点「AI 重写分镜」。
+            修改文案保存后，点「AI 重写分镜」即可按新文案重新生成分镜、配音和画面。
           </Hint>
           {editing ? (
             form

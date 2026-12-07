@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import re
 import shlex
@@ -193,6 +194,10 @@ class Bundle:
         return self.still(f"ep{self.episode}-cover", output, quality, quiet=True)
 
 
+# 互斥的渲染参数组：命令行传了其中任意一个，就忽略 .env 里的同组参数，避免冲突
+CONFLICT_GROUPS = ({"crf", "video-bitrate"},)
+
+
 def flag_name(arg: str) -> str | None:
     if not arg.startswith("--") or arg == "--":
         return None
@@ -201,6 +206,47 @@ def flag_name(arg: str) -> str | None:
 
 def has_flag(args: list[str], name: str) -> bool:
     return any(flag_name(a) == name for a in args)
+
+
+def overridden_by_cli(cli_extra: list[str], name: str) -> bool:
+    if has_flag(cli_extra, name):
+        return True
+    for group in CONFLICT_GROUPS:
+        if name in group and any(has_flag(cli_extra, other) for other in group):
+            return True
+    return False
+
+
+def split_env_args(raw: str) -> list[str]:
+    """拆分 .env 里的 RENDER_EXTRA_ARGS：支持 --key="a b" 与 "a b"，Windows 下保留反斜杠路径。"""
+    if os.name != "nt":
+        return shlex.split(raw, posix=True)
+    tokens: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    in_token = False
+    for ch in raw:
+        if quote:
+            if ch == quote:
+                quote = None
+            else:
+                buf.append(ch)
+        elif ch in ("'", '"'):
+            quote = ch
+            in_token = True
+        elif ch.isspace():
+            if in_token:
+                tokens.append("".join(buf))
+                buf.clear()
+                in_token = False
+        else:
+            buf.append(ch)
+            in_token = True
+    if quote:
+        raise ValueError("引号没有成对闭合")
+    if in_token:
+        tokens.append("".join(buf))
+    return tokens
 
 
 def flag_value(args: list[str], name: str) -> str | None:
@@ -213,12 +259,12 @@ def flag_value(args: list[str], name: str) -> str | None:
 
 
 def resolve_render_flags(cli_extra: list[str]) -> list[str]:
-    """合并命令行参数与 .env 里的 RENDER_* 默认参数（命令行参数始终优先）。"""
+    """合并命令行参数与 .env 里的 RENDER_* 默认参数（命令行参数及同组互斥参数始终优先）。"""
     merged = list(cli_extra)
     raw_extra = env("RENDER_EXTRA_ARGS")
     if raw_extra:
         try:
-            tokens = shlex.split(raw_extra)
+            tokens = split_env_args(raw_extra)
         except ValueError as err:
             be.die(f".env 里的 RENDER_EXTRA_ARGS 格式有误：{err}")
         i = 0
@@ -226,11 +272,11 @@ def resolve_render_flags(cli_extra: list[str]) -> list[str]:
             tok = tokens[i]
             name = flag_name(tok)
             if name and "=" not in tok and i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
-                if not has_flag(cli_extra, name):
+                if not overridden_by_cli(cli_extra, name):
                     merged.extend((tok, tokens[i + 1]))
                 i += 2
             else:
-                if not (name and has_flag(cli_extra, name)):
+                if not (name and overridden_by_cli(cli_extra, name)):
                     merged.append(tok)
                 i += 1
     concurrency = env("RENDER_CONCURRENCY")
@@ -298,7 +344,7 @@ def main() -> None:
     with Bundle(episode, node) as bundle:
         dur = float(bundle.timeline.get("duration") or 0)
         fps_val = int(bundle.timeline.get("fps") or 30)
-        total_frames = max(1, int(round(dur * fps_val)))
+        total_frames = max(1, math.ceil(dur * fps_val))
         print(f"正在导出 {be.rel(output)}（约 {dur / 60:.1f} 分钟，{fps_val} fps，共 {total_frames} 帧）…", flush=True)
         if not bundle.render(output, rest):
             be.die("导出视频失败，请查看上面的报错信息")
