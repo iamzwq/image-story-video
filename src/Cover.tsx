@@ -1,8 +1,8 @@
 import React from "react";
-import { AbsoluteFill, useVideoConfig } from "remotion";
-import { ScrollScenes } from "./components/ScrollScenes";
+import { AbsoluteFill, Img, useVideoConfig } from "remotion";
+import { assetUrl } from "./assets";
 import { SANS, SERIF } from "./fonts";
-import type { StoryProps } from "./types";
+import type { ImageScene, StoryProps } from "./types";
 
 // 英文、数字大约半个字宽
 const textWidth = (text: string) => [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) < 0x2000 ? 0.55 : 1), 0);
@@ -18,7 +18,7 @@ const fitText = (text: string, avail: number, max: number, min: number) => {
   }
 };
 
-// 封面：视频第一帧的长卷画面，叠一条黑底白字的标题栏。
+// 封面：第一张图完整铺满画面，叠一条黑底白字的标题栏。
 // 标题只排在画面正中、和竖屏封面一样宽（1080）的区域里：平台把横版封面裁成方形缩略图时文字也能完整显示
 export const Cover: React.FC<StoryProps> = ({ timeline }) => {
   const { width, height } = useVideoConfig();
@@ -30,10 +30,13 @@ export const Cover: React.FC<StoryProps> = ({ timeline }) => {
   const avail = column - 120 * unit;
   const titleSize = fitText(timeline.title, avail, 132 * unit, 84 * unit);
   const subtitleSize = fitText(timeline.subtitle, avail, 50 * unit, 36 * unit);
+  const first = timeline.scenes.find((s): s is ImageScene => s.type === "image" && Boolean(s.image));
 
   return (
     <AbsoluteFill style={{ background: "radial-gradient(ellipse at 50% 45%, #3b2b1b 0%, #18110b 55%, #070504 100%)" }}>
-      <ScrollScenes timeline={timeline} />
+      {first?.image ? (
+        <Img src={assetUrl(first.image)} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+      ) : null}
       <div
         style={{
           position: "absolute",

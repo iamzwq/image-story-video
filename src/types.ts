@@ -1,12 +1,20 @@
+export type Panel = {
+  start: number;
+  end: number;
+  visual: string;
+};
+
 export type ImageScene = {
   id: string;
   type: "image";
   start: number;
   end: number;
-  /** public/ 下的相对路径；还没出图时为 null，长卷上这一段留空 */
+  /** public/ 下的相对路径；还没出图时为 null，这张图的位置留空 */
   image: string | null;
   visual: string;
   chapter: string | null;
+  /** 这张三联画从左到右的各段，讲到哪段就把哪段移到屏幕正中 */
+  panels: Panel[];
 };
 
 export type ChapterScene = {

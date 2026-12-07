@@ -419,7 +419,7 @@ def read_summary(ep: str, script: Path | None, files: dict, images: dict, outs: 
         todo = image_scenes(sb)
         need = len(todo)
         have = sum(1 for sc in todo if be.find_image(ep_dir, ep, str(sc["id"])))
-        draft = not any(str(sc.get("prompt") or "").strip() for sc in todo)
+        draft = not any(be.prompt_key(sc).strip() for sc in todo)
         has_style = bool(str(sb.get("imageStyle") or "").strip())
     duration = None
     with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
@@ -591,11 +591,15 @@ def validate_storyboard(sb) -> None:
                                              for k, v in pron.items()):
         raise HttpError(400, "读音纠正的每一项都要填写原文和念法")
     for sc in sb["scenes"]:
-        if not all(isinstance(t, str) and t.strip() for t in sc.get("lines", [])):
+        if not all(isinstance(t, str) and t.strip() for t in be.scene_lines(sc)):
             raise HttpError(400, f"{sc['id']} 的台词里有空行")
-        for key in ("visual", "prompt", "kicker", "title"):
+        for key in ("kicker", "title"):
             if key in sc and not isinstance(sc[key], str):
                 raise HttpError(400, f"{sc['id']} 的 {key} 必须是文字")
+        for panel in be.scene_panels(sc):
+            for key in ("visual", "prompt"):
+                if key in panel and not isinstance(panel[key], str):
+                    raise HttpError(400, f"{sc['id']} 的 {key} 必须是文字")
 
 
 def file_url(path: Path) -> str:

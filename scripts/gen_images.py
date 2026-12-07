@@ -11,9 +11,9 @@
     npm run images -- 001 --dry-run          只列出要生成的图和提示词，不调用接口
     npm run images -- 001 --refs             带参考图：先给角色画定妆图，人物前后更一致（每张图多约 0.05 元）
 
-默认不带参考图，角色外貌用文字写进提示词。加 --refs 时，分镜里有角色表（cast）就先给出场 2 个及以上画面的角色
+默认不带参考图，角色外貌用文字写进提示词。加 --refs 时，分镜里有角色表（cast）就先给出现在 2 张及以上图里的角色
 各画一张定妆图（images/cast/角色名.jpg），之后每个分镜都把画面里角色的定妆图作为参考图一起传给生图接口。
-图片都是横版 16:9，会从左到右拼成一幅长卷。
+图片都是横版 16:9 的三联画，每张图从左到右画分镜里的几段画面。
 
 API Key 等配置写在项目根目录的 .env 里（参考 .env.example）。
 """
@@ -71,10 +71,10 @@ ALIASES = {
 }
 LABELS = {"bailian": "阿里云百炼", "ark": "火山方舟"}
 REWRITE_PROMPT = (
-    "下面这条中文出图提示词被生图平台的内容审核拦截了。请改写它：保留画面的主体、场景和时代特征，"
+    "下面是一张三联画各段的中文出图提示词，每行一段，这张图被生图平台的内容审核拦截了。请逐段改写：保留每段画面的主体、场景和时代特征，"
     "人物的称呼（角色名）原样保留，"
     "去掉或弱化可能被判定为暴力血腥、色情、政治敏感、真实人物肖像、商标版权的描述，换成中性、含蓄的表达。"
-    "只输出改写后的提示词本身，40–90 字，不要解释，不要加引号。"
+    "按原来的顺序每行输出一段改写后的提示词，行数和原来一样，每段 40–80 字，不要编号，不要解释，不要加引号。"
 )
 
 
@@ -245,13 +245,17 @@ def ref_intro(names: list[str]) -> str:
     else:
         labels = "、".join(f"图{i}" for i in range(1, len(names) + 1))
         intro = f"{labels}依次是{'、'.join(names)}的定妆图，画中这几个人物的相貌、发型、服饰和配色要和各自的定妆图一致"
-    return intro + "，动作、神态和位置按画面描述来画，不要照搬定妆图的站姿和纯色背景。画面："
+    return intro + "，动作、神态和位置按画面描述来画，不要照搬定妆图的站姿和纯色背景。"
 
 
-def compose(sc: dict, text: str, cast: dict[str, str], names: list[str], style: str) -> str:
-    """完整的出图提示词。names 是带了定妆图的角色；画面里其他角色的外貌用文字写进提示词。"""
+def compose(sc: dict, texts: list[str], cast: dict[str, str], names: list[str], style: str) -> str:
+    """一张图完整的出图提示词。texts 是从左到右各段的画面描述；names 是带了定妆图的角色，画面里其他角色的外貌用文字写进提示词。"""
     looks = [(n, cast[n]) for n in dict.fromkeys(sc.get("cast") or []) if n in cast and n not in names]
-    return ref_intro(names) + be.scene_prompt(text, looks, style)
+    return ref_intro(names) + be.image_prompt(texts, looks, style)
+
+
+def panel_prompts(sc: dict) -> list[str]:
+    return [str(p.get("prompt") or "") for p in be.scene_panels(sc)]
 
 
 @functools.lru_cache(maxsize=64)
@@ -334,8 +338,8 @@ def write_compare_page(ep_dir: Path, sb: dict, episode: str) -> Path:
         if all(c == "<td class=empty>—</td>" for c in cells):
             continue
         rows.append(
-            f"<tr><th>{html.escape(sc['id'])}<br><span>{html.escape(sc.get('visual', ''))}</span>"
-            f"<p>{html.escape(sc.get('prompt', ''))}</p></th>{''.join(cells)}</tr>"
+            f"<tr><th>{html.escape(sc['id'])}<br><span>{html.escape(be.scene_visual(sc))}</span>"
+            f"<p>{'<br>'.join(html.escape(t) for t in panel_prompts(sc))}</p></th>{''.join(cells)}</tr>"
         )
     heads = "".join(
         f"<th>{html.escape(LABELS.get(info.get('provider', ''), ''))}<br><span>{html.escape(info.get('model', name))}</span></th>"
@@ -371,10 +375,10 @@ def select_scenes(sb: dict, ep_dir: Path, episode: str, args: argparse.Namespace
         chosen = [by_id[x] for x in ids]
     else:
         chosen = image_scenes
-    missing_prompt = [sc["id"] for sc in chosen if not (sc.get("prompt") or "").strip()]
+    missing_prompt = [sc["id"] for sc in chosen if not be.has_prompts(sc)]
     if missing_prompt:
-        print(f"注意：{len(missing_prompt)} 个分镜没有提示词，已跳过（{', '.join(missing_prompt[:8])}{' 等' if len(missing_prompt) > 8 else ''}）")
-    chosen = [sc for sc in chosen if (sc.get("prompt") or "").strip()]
+        print(f"注意：{len(missing_prompt)} 个画面还有段落没写提示词，已跳过（{', '.join(missing_prompt[:8])}{' 等' if len(missing_prompt) > 8 else ''}）")
+    chosen = [sc for sc in chosen if be.has_prompts(sc)]
     if args.compare and not args.only and chosen:  # 对比平台、模型时从整集均匀挑几张
         n = min(COMPARE_SAMPLES, len(chosen))
         idx = sorted({round(i * (len(chosen) - 1) / max(n - 1, 1)) for i in range(n)})
@@ -384,16 +388,21 @@ def select_scenes(sb: dict, ep_dir: Path, episode: str, args: argparse.Namespace
     return chosen
 
 
-def rewrite_prompt(llm: tuple[str, str, str], prompt: str, reason: str) -> str | None:
-    """让大模型改写被内容审核拦下的提示词；失败时返回 None。"""
+def rewrite_prompt(llm: tuple[str, str, str], prompts: list[str], reason: str) -> list[str] | None:
+    """让大模型改写被内容审核拦下的一张图的各段提示词；失败或段数对不上时返回 None。"""
     try:
         text = chat(llm, [{"role": "system", "content": REWRITE_PROMPT},
-                          {"role": "user", "content": f"原提示词：{prompt}\n拦截原因：{reason[:200]}"}], timeout=300)
+                          {"role": "user", "content": "各段提示词：\n" + "\n".join(prompts) + f"\n拦截原因：{reason[:200]}"}],
+                    timeout=300)
     except (ApiError, LLMError):
         return None
-    text = re.sub(r"\s+", "", text).strip("“”\"'「」『』")
-    text = re.sub(r"^(?:改写后的?)?提示词[:：]", "", text)
-    return text[:300] or None
+    rows = []
+    for row in text.splitlines():
+        row = re.sub(r"\s+", "", row).strip("“”\"'「」『』")
+        row = re.sub(r"^(?:\d+[.、:：)]|[左中右]段[:：])", "", row)
+        if row:
+            rows.append(row[:200])
+    return rows if len(rows) == len(prompts) else None
 
 
 @dataclass
@@ -409,7 +418,7 @@ class Job:
 class Outcome:
     done: list = field(default_factory=list)  # [(Job, 图片路径)]
     failed: list = field(default_factory=list)  # [(Job, 原因)]
-    fixed: dict = field(default_factory=dict)  # 分镜编号 → 改写后才通过审核的提示词
+    fixed: dict = field(default_factory=dict)  # 分镜编号 → 改写后才通过审核的各段提示词
     stopped: dict = field(default_factory=dict)  # 账号、Key 出问题的平台 → 原因
 
 
@@ -420,12 +429,12 @@ def plan_refs(sc: dict, cast: dict[str, str], limit: int, has_sheet: Callable[[s
 
 @dataclass
 class SheetPlan:
-    draw: list[str] = field(default_factory=list)  # 要新画定妆图的角色（全集出场 ≥ 2 个画面）
+    draw: list[str] = field(default_factory=list)  # 要新画定妆图的角色（全集出现在 ≥ 2 张图里）
     ready: set[str] = field(default_factory=set)  # 这一轮出分镜时实际会有定妆图的角色（已有的 + draw）
 
 
 def sheet_eligible(sb: dict) -> set[str]:
-    """全集出场 2 个及以上画面的角色才值得新画定妆图。"""
+    """全集出现在 2 张及以上图里的角色才值得新画定妆图；只在一张图里出现的，同一张图里自然长得一样。"""
     counts = Counter(
         n
         for sc in sb.get("scenes", [])
@@ -443,7 +452,7 @@ def plan_cost(model: str, todo: list[dict], sheets: SheetPlan, cast: dict[str, s
 
 
 def plan_sheets(scenes: list[dict], sb: dict, sheet_dir: Path, limit: int) -> SheetPlan:
-    """这些分镜要用的定妆图里，哪些要画。全集只出现在 1 个画面的角色不新画定妆图；
+    """这些分镜要用的定妆图里，哪些要画。全集只出现在 1 张图里的角色不新画定妆图；
     已经有定妆图、外貌设定和画风都没改过的角色不用管；自己放进去的图（没有生成记录）不会重画。"""
     plan = SheetPlan()
     if not limit:
@@ -503,29 +512,29 @@ def run_jobs(sheet_jobs: list[Job], scene_jobs: list[Job], sb: dict, args: argpa
         uris = [ref_uri(be.find_cast_image(sheet_dir, n)) for n in names]
         job.refs = names
 
-        def attempt(text: str) -> Path:
-            full = compose(sc, text, cast, names, style)
+        def attempt(texts: list[str]) -> Path:
+            full = compose(sc, texts, cast, names, style)
             return save_image(call(job.provider, full, GEN_SIZE, uris), job.dest, sc["id"], args.keep_png)
 
-        prompt_text = sc.get("prompt", "")
+        prompt_texts = panel_prompts(sc)
         try:
-            return attempt(prompt_text)
+            return attempt(prompt_texts)
         except ApiError as err:
             if not (err.moderation and llm):
                 raise
             with lock:
                 print(f"  {tag}{sc['id']} 被内容审核拦下，正在让大模型改写提示词后重试…")
-            new_prompt = rewrite_prompt(llm, prompt_text, str(err))
-            if not new_prompt:
+            new_prompts = rewrite_prompt(llm, prompt_texts, str(err))
+            if not new_prompts:
                 raise
             try:
-                path = attempt(new_prompt)
+                path = attempt(new_prompts)
             except ApiError as err2:
                 if err2.moderation:
                     raise ApiError(f"改写提示词后仍未通过审核：{err2}", moderation=True) from None
                 raise
             with lock:
-                out.fixed[sc["id"]] = new_prompt
+                out.fixed[sc["id"]] = new_prompts
             return path
 
     def report(text: str) -> None:  # 调用时要持有 lock
@@ -559,7 +568,7 @@ def run_jobs(sheet_jobs: list[Job], scene_jobs: list[Job], sb: dict, args: argpa
             return
         with lock:
             out.done.append((job, path))
-            visual = "" if job.sheet else f" · {job.scene.get('visual', '')}"
+            visual = "" if job.sheet else f" · {be.scene_visual(job.scene)}"
             refs = f" · 参考 {'、'.join(job.refs)}" if job.refs else ""
             report(f"{name} 完成{visual}{refs}（{time.time() - started:.0f} 秒）")
 
@@ -582,7 +591,7 @@ def update_manifest(ep_dir: Path, done: list) -> None:
     stamp = datetime.now().isoformat(timespec="seconds")
     for job, file in done:
         entry = {"file": file.name, "provider": job.provider.key, "model": job.provider.model,
-                 "prompt": job.scene.get("prompt", ""), "time": stamp}
+                 "prompt": be.prompt_key(job.scene), "time": stamp}
         if job.refs:
             entry["refs"] = job.refs
         data[job.scene["id"]] = entry
@@ -630,8 +639,8 @@ def show_dry_run(sb: dict, scenes: list[dict], ep_dir: Path, args: argparse.Name
         print(f"定妆图 · {n}\n  {be.cast_sheet_prompt(n, cast[n], style)}")
     for sc in scenes:
         names = plan_refs(sc, cast, limit, lambda n: n in sheets.ready)
-        print(f"{sc['id']} · {sc.get('visual', '')}" + (f"\n  参考图：{'、'.join(f'{n}（定妆图）' for n in names)}" if names else ""))
-        print(f"  {compose(sc, sc.get('prompt', ''), cast, names, style)}")
+        print(f"{sc['id']} · {be.scene_visual(sc)}" + (f"\n  参考图：{'、'.join(f'{n}（定妆图）' for n in names)}" if names else ""))
+        print(f"  {compose(sc, panel_prompts(sc), cast, names, style)}")
     print(f"共 {len(scenes)} 张" + (f"，另有 {len(sheets.draw)} 张定妆图" if sheets.draw else "") + "（未调用接口）")
 
 
@@ -726,7 +735,8 @@ def run(args: argparse.Namespace) -> dict:
     if out.fixed:
         for sc in sb["scenes"]:
             if sc["id"] in out.fixed:
-                sc["prompt"] = out.fixed[sc["id"]]
+                for panel, text in zip(be.scene_panels(sc), out.fixed[sc["id"]]):
+                    panel["prompt"] = text
         be.write_json(sb_path, sb)
         print(f"有 {len(out.fixed)} 个分镜的提示词被大模型改写后才通过审核，新提示词已写回 storyboard.json："
               f"{', '.join(sorted(out.fixed))}")

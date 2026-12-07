@@ -1,17 +1,32 @@
 import type { Timeline } from "../../src/types";
 
-/** storyboard.json 里的一个分镜（章节卡的 type 是 chapter） */
-export type Scene = {
+/** 一张图里从左到右的一段画面 */
+export type Panel = {
+  visual?: string;
+  prompt?: string;
+  hold?: number;
+  lines: string[];
+};
+
+/** storyboard.json 里的章节卡 */
+export type ChapterEntry = {
   id: string;
-  type?: "chapter";
+  type: "chapter";
   kicker?: string;
   title?: string;
   hold?: number;
-  visual?: string;
-  prompt?: string;
-  cast?: string[];
   lines: string[];
 };
+
+/** storyboard.json 里的一个画面：一张三联画，panels 是从左到右的各段 */
+export type ImageEntry = {
+  id: string;
+  type?: undefined;
+  cast?: string[];
+  panels: Panel[];
+};
+
+export type Scene = ChapterEntry | ImageEntry;
 
 /** storyboard.json；网页只改认识的字段，其余原样保存 */
 export type Storyboard = {

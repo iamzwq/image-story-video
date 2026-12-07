@@ -15,7 +15,7 @@ import {
   User,
 } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
-import type { EpisodeDetail, Scene, SceneImage, Storyboard } from "./api";
+import type { EpisodeDetail, ImageEntry, Panel, Scene, SceneImage, Storyboard } from "./api";
 import { Button, Card, Chip, Disclosure, Field, Hint, Input, Segmented, Textarea } from "./components/ui";
 import { cn } from "./lib/cn";
 import { VoicePicker } from "./ui";
@@ -57,7 +57,7 @@ export const StoryboardSettings: React.FC<{
           </div>
           <Field
             label="画风"
-            hint="会拼在每条出图提示词的末尾，让所有图片拼起来像同一幅长卷。末尾那段长卷的构图要求不要删；改了画风，已有的图片要重画才会用上新画风。"
+            hint="会拼在每条出图提示词的开头，让所有图片看起来出自同一位画师之手。三联画的构图要求会自动加上；改了画风，已有的图片要重画才会用上新画风。"
           >
             <Textarea
               rows={4}
@@ -95,7 +95,7 @@ export const StoryboardSettings: React.FC<{
             onChange={(next) => onUpdate((s) => ({ ...s, pronunciation: next }))}
           />
           <p className="text-muted">
-            画面：横屏 16:9，各张图从左到右拼成一幅长卷。改图片张数要重写分镜，图片也要全部重画。
+            画面：横屏 16:9，每张图是一幅三联画，讲到哪段就把哪段移到屏幕正中、另外两段压暗。改图片张数要重写分镜，图片也要全部重画。
           </p>
         </div>
       </Disclosure>
@@ -119,7 +119,7 @@ const CastEditor: React.FC<{
       {names.length ? (
         <>
           <Hint>
-            出图时默认用文字描述角色外貌。勾选「带参考图」时，全集出场 2 个及以上画面的角色会先画一张定妆图作为参考，让人物前后长得一样；改了外貌，下次带参考图出图会自动重画定妆图。
+            出图时默认用文字描述角色外貌。勾选「带参考图」时，全集出现在 2 张及以上图里的角色会先画一张定妆图作为参考，让人物前后长得一样；改了外貌，下次带参考图出图会自动重画定妆图。
           </Hint>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] gap-3">
             {names.map((name) => (
@@ -252,6 +252,18 @@ const cutAfter = (scenes: Scene[], limit: number) => {
   return scenes.length;
 };
 
+const PANEL_LABELS: Record<number, string[]> = { 1: ["全"], 2: ["左", "右"], 3: ["左", "中", "右"] };
+const panelLabel = (count: number, i: number) => PANEL_LABELS[count]?.[i] ?? String(i + 1);
+
+/** 一张图各段的提示词连在一起，和出图记录比较（同 build_episode.prompt_key） */
+const promptKey = (sc: ImageEntry) => sc.panels.map((p) => (p.prompt ?? "").trim()).join("\n");
+const hasPrompts = (sc: ImageEntry) => sc.panels.length > 0 && sc.panels.every((p) => (p.prompt ?? "").trim());
+const sceneVisual = (sc: ImageEntry) =>
+  sc.panels
+    .map((p) => (p.visual ?? "").trim())
+    .filter(Boolean)
+    .join(" / ");
+
 export const SceneList: React.FC<{
   detail: EpisodeDetail;
   sb: Storyboard;
@@ -268,7 +280,7 @@ export const SceneList: React.FC<{
   const isMissing = (sc: Scene) => sc.type !== "chapter" && !detail.sceneImages[sc.id];
   const isChanged = (sc: Scene) => {
     const img = detail.sceneImages[sc.id];
-    return Boolean(img && img.prompt !== null && img.prompt !== (sc.prompt ?? ""));
+    return Boolean(sc.type !== "chapter" && img && img.prompt !== null && img.prompt !== promptKey(sc));
   };
   const missing = sb.scenes.filter(isMissing).length;
   const changed = sb.scenes.filter(isChanged).length;
@@ -279,19 +291,29 @@ export const SceneList: React.FC<{
   const shownCount = shown.filter((sc) => sc.type !== "chapter").length;
   const foldable = shownCount > PREVIEW_SCENES;
   const visible = foldable && !expanded ? shown.slice(0, cutAfter(shown, PREVIEW_SCENES)) : shown;
+  // 各段画面的时长，按时间线算
+  const panelDurations: Record<string, number[]> = {};
+  for (const s of detail.timeline?.scenes ?? []) {
+    if (s.type === "image") {
+      panelDurations[s.id] = s.panels.map((p) => Math.round((p.end - p.start) * 10) / 10);
+    }
+  }
 
   const collapse = () => {
     setExpanded(false);
     sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const updateScene = (id: string, patch: Partial<Scene>) =>
-    onUpdate((s) => ({ ...s, scenes: s.scenes.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
+  const updateScene = (id: string, patch: Partial<ImageEntry>) =>
+    onUpdate((s) => ({
+      ...s,
+      scenes: s.scenes.map((x) => (x.id === id && x.type !== "chapter" ? { ...x, ...patch } : x)),
+    }));
 
   return (
     <section ref={sectionRef} className="flex scroll-mt-4 flex-col gap-3">
       <div className="mt-1 flex flex-wrap items-center justify-between gap-2.5">
-        <h2 className="text-xl">画面（{imageCount} 个）</h2>
+        <h2 className="text-xl">画面（{imageCount} 张图）</h2>
         <Segmented
           label="筛选画面"
           size="sm"
@@ -325,6 +347,7 @@ export const SceneList: React.FC<{
             scene={sc}
             image={detail.sceneImages[sc.id]}
             duration={detail.durations[sc.id]}
+            panelDurations={panelDurations[sc.id]}
             changed={isChanged(sc)}
             castNames={castNames}
             locked={locked}
@@ -339,12 +362,12 @@ export const SceneList: React.FC<{
         expanded ? (
           <Button block onClick={collapse}>
             <ChevronUp strokeWidth={3} />
-            收起，只看前 {PREVIEW_SCENES} 个
+            收起，只看前 {PREVIEW_SCENES} 张
           </Button>
         ) : (
           <Button block onClick={() => setExpanded(true)}>
             <ChevronDown strokeWidth={3} />
-            展开全部（还有 {shownCount - PREVIEW_SCENES} 个画面）
+            展开全部（还有 {shownCount - PREVIEW_SCENES} 张图）
           </Button>
         )
       ) : null}
@@ -353,22 +376,25 @@ export const SceneList: React.FC<{
 };
 
 const SceneCard: React.FC<{
-  scene: Scene;
+  scene: ImageEntry;
   image?: SceneImage;
   duration?: number;
+  panelDurations?: number[];
   changed: boolean;
   castNames: string[];
   locked: boolean;
   jobsBlocked: boolean;
-  onChange: (patch: Partial<Scene>) => void;
+  onChange: (patch: Partial<ImageEntry>) => void;
   onRedraw: () => void;
   onZoom: (url: string, alt?: string) => void;
-}> = ({ scene, image, duration, changed, castNames, locked, jobsBlocked, onChange, onRedraw, onZoom }) => {
+}> = ({ scene, image, duration, panelDurations, changed, castNames, locked, jobsBlocked, onChange, onRedraw, onZoom }) => {
   const [editing, setEditing] = useState(false);
+  const visual = sceneVisual(scene);
+  const count = scene.panels.length;
   return (
     <article
       className={cn(
-        "grid grid-cols-[132px_minmax(0,1fr)] gap-4 rounded-base border-2 border-ink bg-white p-3 transition-shadow md:grid-cols-[200px_minmax(0,1fr)]",
+        "grid grid-cols-[132px_minmax(0,1fr)] gap-4 rounded-base border-2 border-ink bg-white p-3 transition-shadow md:grid-cols-[240px_minmax(0,1fr)]",
         editing ? "shadow-brutal" : "shadow-brutal-sm",
       )}
     >
@@ -376,10 +402,10 @@ const SceneCard: React.FC<{
         type="button"
         className="aspect-video cursor-zoom-in self-start overflow-hidden rounded-sm border-2 border-ink bg-[repeating-linear-gradient(135deg,var(--color-paper)_0_10px,var(--color-paper-deep)_10px_20px)] text-xs font-semibold text-muted disabled:cursor-default"
         disabled={!image}
-        onClick={() => image && onZoom(image.url, scene.visual || scene.id)}
+        onClick={() => image && onZoom(image.url, visual || scene.id)}
       >
         {image ? (
-          <img src={image.url} alt={scene.visual || scene.id} loading="lazy" className="size-full object-cover" />
+          <img src={image.url} alt={visual || scene.id} loading="lazy" className="size-full object-cover" />
         ) : (
           <span className="flex flex-col items-center gap-1 px-1">
             <ImageOff className="size-5" />
@@ -391,7 +417,7 @@ const SceneCard: React.FC<{
         <div className="flex items-start gap-2">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 pt-1">
             <span className="rounded-sm bg-ink px-1.5 font-mono text-xs leading-5 font-bold text-main">{scene.id}</span>
-            <strong className="font-black">{scene.visual || "（没有画面说明）"}</strong>
+            <strong className="font-black">{count === 1 ? "1 段画面" : `${count} 联画`}</strong>
             {duration !== undefined ? (
               <span className="inline-flex items-center gap-0.5 text-xs text-muted">
                 <Clock className="size-3" />
@@ -407,7 +433,7 @@ const SceneCard: React.FC<{
             <Button
               size="sm"
               variant={image ? "default" : "primary"}
-              disabled={jobsBlocked || !(scene.prompt ?? "").trim()}
+              disabled={jobsBlocked || !hasPrompts(scene)}
               title={jobsBlocked ? "有未保存的修改或任务在运行" : undefined}
               onClick={onRedraw}
             >
@@ -420,12 +446,29 @@ const SceneCard: React.FC<{
           <SceneEditor scene={scene} castNames={castNames} locked={locked} onChange={onChange} />
         ) : (
           <>
-            <p className="text-reading">
-              {scene.lines.join("") || <span className="text-muted">（没有台词，停留 {scene.hold ?? 2} 秒）</span>}
-            </p>
-            <p className="text-label text-muted">
-              {scene.prompt || <span className="font-semibold text-warn-ink">还没有出图提示词</span>}
-            </p>
+            <ol className="flex flex-col gap-2.5">
+              {scene.panels.map((p, i) => (
+                <li key={i} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5">
+                  <span className="mt-0.5 grid size-6 place-items-center rounded-sm border-2 border-ink text-xs font-black">
+                    {panelLabel(count, i)}
+                  </span>
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <div className="flex flex-wrap items-center gap-x-2">
+                      <strong className="font-black">{p.visual || "（没有画面说明）"}</strong>
+                      {panelDurations?.[i] !== undefined ? (
+                        <span className="text-xs text-muted">{panelDurations[i]} 秒</span>
+                      ) : null}
+                    </div>
+                    <p className="text-reading">
+                      {p.lines.join("") || <span className="text-muted">（没有台词，停留 {p.hold ?? 2} 秒）</span>}
+                    </p>
+                    <p className="text-label text-muted">
+                      {p.prompt || <span className="font-semibold text-warn-ink">还没有出图提示词</span>}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ol>
             <div className="flex flex-wrap gap-1.5">
               {(scene.cast ?? []).map((n) => (
                 <Chip key={n}>
@@ -454,54 +497,29 @@ const splitLines = (text: string) =>
     .filter(Boolean);
 
 const SceneEditor: React.FC<{
-  scene: Scene;
+  scene: ImageEntry;
   castNames: string[];
   locked: boolean;
-  onChange: (patch: Partial<Scene>) => void;
+  onChange: (patch: Partial<ImageEntry>) => void;
 }> = ({ scene, castNames, locked, onChange }) => {
-  // 台词按行编辑：保留输入中的空行，写回分镜时去掉
-  const joined = scene.lines.join("\n");
-  const [linesText, setLinesText] = useState(joined);
-  // 分镜被外面换掉了（放弃修改、任务结束后重新加载）时跟着更新；自己正在输入时不打断
-  useEffect(() => {
-    setLinesText((text) => (splitLines(text).join("\n") === joined ? text : joined));
-  }, [joined]);
   const cast = scene.cast ?? [];
+  const count = scene.panels.length;
+  const updatePanel = (i: number, patch: Partial<Panel>) =>
+    onChange({ panels: scene.panels.map((p, j) => (j === i ? { ...p, ...patch } : p)) });
   return (
     <div className="flex flex-col gap-3 pt-1">
-      <Field label="画面说明">
-        <Input
-          value={scene.visual ?? ""}
-          maxLength={16}
-          disabled={locked}
-          onChange={(e) => onChange({ visual: e.target.value })}
+      {scene.panels.map((p, i) => (
+        <PanelEditor
+          key={i}
+          label={count === 1 ? "画面" : `${panelLabel(count, i)}段`}
+          panel={p}
+          locked={locked}
+          onChange={(patch) => updatePanel(i, patch)}
         />
-      </Field>
-      <Field label="台词" hint="一行一句。改了台词，保存后会重新配音，字幕也跟着变。">
-        <Textarea
-          rows={Math.max(2, linesText.split("\n").length)}
-          value={linesText}
-          disabled={locked}
-          onChange={(e) => {
-            setLinesText(e.target.value);
-            onChange({ lines: splitLines(e.target.value) });
-          }}
-        />
-      </Field>
-      <Field
-        label="出图提示词"
-        hint="只写画面内容：主体、动作、场景、光线，用平视略俯的全景。画风和长卷的构图要求会自动加上；画面里不要出现文字。"
-      >
-        <Textarea
-          rows={4}
-          value={scene.prompt ?? ""}
-          disabled={locked}
-          onChange={(e) => onChange({ prompt: e.target.value })}
-        />
-      </Field>
+      ))}
       {castNames.length ? (
         <div className="flex flex-col gap-1.5">
-          <span className={sectionLabel}>画面里的角色</span>
+          <span className={sectionLabel}>这张图里的角色</span>
           <div className="flex flex-wrap gap-1.5">
             {castNames.map((n) => {
               const on = cast.includes(n);
@@ -532,3 +550,54 @@ const SceneEditor: React.FC<{
     </div>
   );
 };
+
+const PanelEditor: React.FC<{
+  label: string;
+  panel: Panel;
+  locked: boolean;
+  onChange: (patch: Partial<Panel>) => void;
+}> = ({ label, panel, locked, onChange }) => {
+  // 台词按行编辑：保留输入中的空行，写回分镜时去掉
+  const joined = panel.lines.join("\n");
+  const [linesText, setLinesText] = useState(joined);
+  // 分镜被外面换掉了（放弃修改、任务结束后重新加载）时跟着更新；自己正在输入时不打断
+  useEffect(() => {
+    setLinesText((text) => (splitLines(text).join("\n") === joined ? text : joined));
+  }, [joined]);
+  return (
+    <fieldset className="flex flex-col gap-3 rounded-base border-2 border-ink bg-paper p-3">
+      <legend className="px-1 font-black">{label}</legend>
+      <Field label="画面说明">
+        <Input
+          value={panel.visual ?? ""}
+          maxLength={16}
+          disabled={locked}
+          onChange={(e) => onChange({ visual: e.target.value })}
+        />
+      </Field>
+      <Field label="台词" hint="一行一句。改了台词，保存后会重新配音，字幕也跟着变。">
+        <Textarea
+          rows={Math.max(2, linesText.split("\n").length)}
+          value={linesText}
+          disabled={locked}
+          onChange={(e) => {
+            setLinesText(e.target.value);
+            onChange({ lines: splitLines(e.target.value) });
+          }}
+        />
+      </Field>
+      <Field
+        label="出图提示词"
+        hint="只写这一段的画面内容：主体、动作、场景、光线，主体放在正中。画风和三联画的构图要求会自动加上；画面里不要出现文字。"
+      >
+        <Textarea
+          rows={3}
+          value={panel.prompt ?? ""}
+          disabled={locked}
+          onChange={(e) => onChange({ prompt: e.target.value })}
+        />
+      </Field>
+    </fieldset>
+  );
+};
+

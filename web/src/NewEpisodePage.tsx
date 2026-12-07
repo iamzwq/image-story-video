@@ -87,7 +87,7 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
     <Page>
       <PageHeader
         title="新建视频"
-        subtitle="粘贴口播文案，选好配音和图片张数。AI 负责分镜、配音和出图，把插画拼成一幅横向长卷，最后导出带字幕的 MP4。"
+        subtitle="粘贴口播文案，选好配音和图片张数。AI 负责分镜、配音和出图，每张插画是一幅三联画，最后导出带字幕的 MP4。"
       />
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(340px,1fr)]">
         <Card className="flex flex-col gap-4">
@@ -139,8 +139,8 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
           <Disclosure title="什么样的文案适合？" size="sm">
             <ul className="flex list-disc flex-col gap-1.5 pl-5 text-muted marker:text-ink">
               <li>
-                <strong className="text-ink">适合</strong>：历史人文、讲故事、概念解读、诗词与传统文化等闭上眼睛也能听懂的讲解。画面是约每
-                30 秒一张、从左到右拼成一幅长卷的 AI 插画，图里没有文字，一集只有一个配音音色。
+                <strong className="text-ink">适合</strong>：历史人文、讲故事、概念解读、诗词与传统文化等闭上眼睛也能听懂的讲解。画面是
+                AI 插画的三联画，约每 10 秒换一段，图里没有文字，一集只有一个配音音色。
               </li>
               <li>
                 <strong className="text-ink">不太适合</strong>

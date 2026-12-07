@@ -5,7 +5,7 @@ import { assetUrl } from "./assets";
 import { Bgm } from "./components/Bgm";
 import { Captions } from "./components/Captions";
 import { Overlay } from "./components/Overlay";
-import { ScrollScenes } from "./components/ScrollScenes";
+import { TriptychScenes } from "./components/TriptychScenes";
 import { Cover } from "./Cover";
 import type { StoryProps } from "./types";
 
@@ -19,7 +19,7 @@ export const StoryVideo: React.FC<StoryProps> = ({ episode, timeline }) => {
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#0d0b09" }}>
-      <ScrollScenes timeline={timeline} />
+      <TriptychScenes timeline={timeline} />
       <Overlay timeline={timeline} />
       <Captions captions={timeline.captions} />
       {COVER_FRAMES > 0 ? (

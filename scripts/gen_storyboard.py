@@ -6,13 +6,13 @@
 
     npm run storyboard -- 002            读取 texts/ 里以 002 开头的 .md 文案
     npm run storyboard -- 002 --force    已有分镜时重新生成（旧文件备份为 storyboard.bak.json）
-    npm run storyboard -- 002 --images 12    整集用 12 张图（不加就约每 30 秒一张）
+    npm run storyboard -- 002 --images 12    整集用 12 张图（不加就约每 30 秒一张、每张三段）
     npm run storyboard -- 002 --style    给已有的分镜按内容重新推荐画风（只改 imageStyle）
 
 大模型在 .env 里配置（LLM_BASE_URL / LLM_API_KEY / LLM_MODEL），任何兼容 OpenAI 协议的服务都可以。
-模型先按内容推荐画风、定角色表（戏份最重的几个人物和他们固定的外貌），再决定「哪几句合成一个画面」和每个画面的描述、提示词，
+模型先按内容推荐画风、定角色表（戏份最重的几个人物和他们固定的外貌），再决定「哪几句合成一段画面」和每段的描述、提示词，
 并标出容易读错的词和带数字的说法（写进 pronunciation，只影响配音）；台词原文由脚本保留，不会被改写。
-各个画面的图片会从左到右拼成一幅横向长卷（16:9）。
+每张图是一幅横版 16:9 的三联画：相邻的三段画面画在同一张图上，从左到右排开。
 """
 from __future__ import annotations
 
@@ -64,19 +64,19 @@ PRONOUNCE_PROMPT = """你是播音审校，负责找出语音合成（TTS）容�
 只输出 JSON，不要输出解释，格式：
 {"words":[{"word":"单于","pinyin":"chán yú","say":"蝉于"},{"word":"公元前221年","pinyin":"","say":"公元前二百二十一年"}]}"""
 
-STYLE_PROMPT = """你是短视频的美术指导。下面是一期短视频的完整文案，视频由十几张 AI 插画从左到右拼成的一幅横向长卷配上配音和字幕组成。请根据文案的题材、时代、地域、受众和情绪基调，给整集定一个统一的插画风格。
+STYLE_PROMPT = """你是短视频的美术指导。下面是一期短视频的完整文案，视频由十来张 AI 插画配上配音和字幕组成，每张插画是一幅横版三联画，从左到右画三段场景。请根据文案的题材、时代、地域、受众和情绪基调，给整集定一个统一的插画风格。
 
 要求：
 1. 先读懂这期内容讲的是什么、给谁看、想营造什么情绪，再推荐最能烘托它的画风。不必拘泥于常见的风格，可以自由组合绘画媒介、技法和色彩。
 2. name：画风名称，2–8 个字。
-3. style：画风描述，40–80 字，写清楚绘画媒介和技法、线条笔触、主色调、质感和光线氛围，让十几张图看起来是同一幅长卷。用具体、能画出来的词，不要堆砌空泛的形容词。只写怎么画，不写画什么：不写具体的人物、场景、构图和画面比例。
-4. 不要写具体画家、动画公司或作品的名字，也不要选漫画分格、海报、信息图这类容易画出文字和边框的形式。
-5. 不要写纸张、画布、绢本、装裱、边框、纸边这类载体和装饰，只写画面本身怎么画：每张图都画出纸边或边框的话，拼成长卷后会有一道道竖缝。
+3. style：画风描述，40–80 字，写清楚绘画媒介和技法、线条笔触、主色调、质感和光线氛围，让所有图看起来出自同一位画师之手。用具体、能画出来的词，不要堆砌空泛的形容词。只写怎么画，不写画什么：不写具体的人物、场景、构图和画面比例。
+4. 不要写具体画家、动画公司或作品的名字，也不要选漫画、海报、信息图这类容易画出文字和对话框的形式。
+5. 不要写纸张、画布、绢本、装裱、边框、纸边这类载体和装饰，只写画面本身怎么画，否则图上会画出纸边和边框。
 
 只输出 JSON，不要输出解释，格式：
 {"name":"……","style":"……"}"""
 
-CAST_PROMPT = """你是插画的人物设计师。下面是一期短视频的完整文案，视频由若干张插画从左到右拼成一幅长卷，每张图对应一段口播（张数见文案前面）。为了让主要人物在不同画面里长得一样，请挑出戏份最重、会在多张画面里出现的人物，给每个人物定一份固定的外貌设定。每个角色出图时可能要先画一张定妆图，所以宁少勿多。
+CAST_PROMPT = """你是插画的人物设计师。下面是一期短视频的完整文案，视频由若干张三联插画组成，每张图从左到右画三段场景，对应一段口播（张数见文案前面）。为了让主要人物在不同画面里长得一样，请挑出戏份最重、会在多张图里出现的人物，给每个人物定一份固定的外貌设定。每个角色出图时可能要先画一张定妆图，所以宁少勿多。
 
 要求：
 1. 只列主角级的具体人物：文案围绕他展开、在多段内容里都是画面主体的有名有姓的人物（如秦始皇、魏忠贤），或贯穿多段内容的类型人物（如某个朝代的皇帝）。顺带一提、只在一两句里出场的人物，以及群臣、士兵、百姓这类群像都不要列，分镜里用文字描述就够了。数量不能超过文案前面给的上限，按戏份从多到少排列；没有就输出空列表。
@@ -88,26 +88,26 @@ CAST_PROMPT = """你是插画的人物设计师。下面是一期短视频的完
 只输出 JSON，不要输出解释，格式：
 {"cast":[{"name":"东汉少年皇帝","look":"……"}]}"""
 
-SYSTEM_PROMPT = """你是短视频分镜师，负责把口播文案拆成画面。视频形式是「AI 配音 + 插画长卷 + 字幕」：每个画面是一张 AI 生成的横幅插画，所有画面按顺序从左到右拼成一幅长卷，播放时镜头沿长卷缓慢横移，讲到哪一段就停在哪一段。
+SYSTEM_PROMPT = """你是短视频分镜师，负责把口播文案拆成画面。视频形式是「AI 配音 + 三联插画 + 字幕」：每张 AI 插画是一幅横版 16:9 的三联画，从左到右画三段场景（每段约占三分之一宽）；播放时讲到哪段，镜头就把哪段移到屏幕正中，另外两段压暗。
 
-任务：把编号的句子按顺序正好分成用户要求的组数，每组对应一个画面，并为每个画面写画面说明和出图提示词。
+任务：把编号的句子按顺序正好分成用户要求的组数，每组对应一段画面（三联画里的一段），并为每段写画面说明和出图提示词。相邻的三段会画在同一张图上，但每段都是独立的场景。
 
 分组规则：
 1. 只能把相邻的句子分在一组，按顺序覆盖全部句子，不能遗漏、重复或打乱。一句话不能拆开。
-2. 必须正好分成用户要求的组数，各组时长尽量接近，在话题转折的地方换画面。
+2. 必须正好分成用户要求的组数，各组时长尽量接近，在话题转折的地方换段。
 
-长卷规则（整集的画面要像一幅连续的长卷）：
+画面规则：
 1. 角色表里的人物出场时，prompt 里直接写角色名，不要再写他的长相和服饰（出图时会按角色表统一补上），例如「东汉少年皇帝端坐御座」。角色表以外的人物（群臣、士兵、百姓等）照常描述。
-2. 同一段落里，台词没有明确换时代、地点或时间时，沿用上一个画面的地点、陈设和光线，不要每个画面换一种时段和光线。
-3. 每个画面都用平视略俯的全景，人物和主要景物集中在画面中部，不要近景、特写和仰拍、俯瞰，让各段的地平线高度一致。
-4. 画面左右两侧留给开阔的旷野、远山、河水或薄雾，便于和相邻画面衔接；prompt 里不要写左右两侧画什么（会统一追加）。
-5. 每个画面只画一个时间、一个地点的连贯场景，不要分格、拼贴，也不要把不同时间、地点的场景拼进同一个画面。
+2. 每段只占整张图的三分之一宽，是一格偏竖长的画面：只画一个时间、一个地点的一个场景，主体人物和景物放在正中，元素不要太多，最多两三个相关的元素。不要在一段里再分格、拼贴。
+3. 用平视略俯的中景或全景，不要特写和仰拍、俯瞰，让各段的地平线高度一致。
+4. 同一段落里，台词没有明确换时代、地点或时间时，沿用上一段的地点、陈设和光线，不要每段换一种时段和光线。
+5. prompt 里不要写这段在图中的位置，也不要写和左右两段怎么衔接（会统一追加）。
 
-每个画面的字段：
+每段的字段：
 - from、to：这组起止句子的编号（包含两端）。
 - visual：画面说明，不超过 10 个字。
-- prompt：中文出图提示词，60–120 字：选这组台词里最核心、最有代表性的场景来画，可以包含两三个相关的元素。只描述画面内容：主体、动作、场景、时代细节（服饰、建筑、器物要符合对应的历史时期）、光线氛围。不要写画风和画面比例（会统一追加）。画面里不能出现文字、字母、标语、牌匾、印章；台词里的抽象概念要转化成具体可见的场景、人物动作或象征物。
-- cast：画面里出现的角色表人物的名字，没有就写 []。
+- prompt：中文出图提示词，40–80 字：选这组台词里最核心、最有代表性的场景来画。只描述画面内容：主体、动作、场景、时代细节（服饰、建筑、器物要符合对应的历史时期）、光线氛围。不要写画风和画面比例（会统一追加）。画面里不能出现文字、字母、标语、牌匾、印章；台词里的抽象概念要转化成具体可见的场景、人物动作或象征物。
+- cast：这段画面里出现的角色表人物的名字，没有就写 []。
 
 只输出 JSON，不要输出解释，格式：
 {"scenes":[{"from":1,"to":3,"visual":"……","prompt":"……","cast":["……"]},{"from":4,"to":5,"visual":"……","prompt":"……","cast":[]}]}
@@ -119,7 +119,7 @@ SYSTEM_PROMPT = """你是短视频分镜师，负责把口播文案拆成画面�
 4. [5.2s] 丞相李斯建议，不再分封诸侯，而是把全国分成郡县，由朝廷直接派官管理。
 5. [2.8s] 秦始皇当场拍板同意。
 输出：
-{"scenes":[{"from":1,"to":3,"visual":"秦灭六国称帝","prompt":"战国末年的咸阳宫前广场，秦始皇立于高大的夯土台基上，台下黑色旌旗的秦军方阵与跪拜的群臣排列整齐，远处宫阙连绵，尘土未散，阴云中透出天光，平视略俯全景","cast":["秦始皇"]},{"from":4,"to":5,"visual":"李斯献策郡县","prompt":"咸阳宫外的高台上，李斯躬身捧着竹简进言，秦始皇抬手示意准奏，台下官吏手持符节整装待发，远处驿道通向连绵的城池，晨光斜照，平视略俯全景","cast":["秦始皇","李斯"]}]}"""
+{"scenes":[{"from":1,"to":3,"visual":"秦灭六国称帝","prompt":"战国末年的咸阳宫前，秦始皇立于高大的夯土台基上，台下黑色旌旗的秦军方阵与跪拜的群臣，阴云中透出天光","cast":["秦始皇"]},{"from":4,"to":5,"visual":"李斯献策郡县","prompt":"咸阳宫外的高台上，李斯躬身捧着竹简进言，秦始皇抬手示意准奏，身后官吏手持符节，晨光斜照","cast":["秦始皇","李斯"]}]}"""
 
 
 class PlanError(Exception):
@@ -223,10 +223,10 @@ def cast_listing(cast: dict[str, str]) -> str:
 
 def plan_chunk(cfg, ctx: str, section: str, lines: list[tuple[str, float]], warnings: list[str], count: int,
                cast: dict[str, str] | None = None, prev: dict | None = None) -> list[dict]:
-    """让大模型把一段句子正好分成 count 组、写提示词。
-    prev 是本段里紧挨着这些句子的上一个画面，模型据此沿用地点和光线。"""
+    """让大模型把一段句子正好分成 count 组（count 段画面）、写提示词。
+    prev 是本段里紧挨着这些句子的上一段画面，模型据此沿用地点和光线。"""
     listing = "\n".join(f"{i}. [{d:.1f}s] {t}" for i, (t, d) in enumerate(lines, 1))
-    prev_line = f"上一个画面：{prev.get('visual', '')}：{prev['prompt']}\n" if prev and prev.get("prompt") else ""
+    prev_line = f"上一段画面：{prev.get('visual', '')}：{prev['prompt']}\n" if prev and prev.get("prompt") else ""
     user = (f"{ctx}\n\n{cast_listing(cast or {})}\n\n当前段落：{section}\n{prev_line}\n"
             f"请把下面 {len(lines)} 句正好分成 {count} 组（编号只在本段内有效）：\n{listing}")
 
@@ -243,7 +243,7 @@ def plan_chunk(cfg, ctx: str, section: str, lines: list[tuple[str, float]], warn
     if len(lines) > 4 and count != 1:
         half = len(lines) // 2
         first, second = lines[:half], lines[half:]
-        n1, n2 = be.allocate_images(count, [[d for _, d in first], [d for _, d in second]])
+        n1, n2 = be.allocate(count, [[d for _, d in first], [d for _, d in second]], lambda n: n)
         head = plan_chunk(cfg, ctx, section, first, warnings, n1, cast, prev)
         tail = plan_chunk(cfg, ctx, section, second, warnings, n2, cast, head[-1] if head else prev)
         return head + [{**g, "from": g["from"] + half, "to": g["to"] + half} for g in tail]
@@ -251,14 +251,14 @@ def plan_chunk(cfg, ctx: str, section: str, lines: list[tuple[str, float]], warn
     return fallback_groups(lines, count)
 
 
-def chunk_section(lines: list[tuple[str, float]], want: int) -> list[tuple[list[tuple[str, float]], int]]:
-    """把一段的句子切成几次请求，返回 [(句子, 这次要分成的组数)]。want 是这一段的画面数。
-    整段一起发给模型才能把各组时长分匀，只在组数超过 CHUNK_GROUPS 时才拆开。"""
-    parts = math.ceil(want / CHUNK_GROUPS)
+def chunk_section(lines: list[tuple[str, float]], images: int) -> list[tuple[list[tuple[str, float]], list[int]]]:
+    """把一段的句子切成几次请求，返回 [(句子, 这些句子的每张图各画几段)]。images 是这一段的图片张数。
+    整段一起发给模型才能把各段时长分匀，只在段数超过 CHUNK_GROUPS 时才拆开，而且按整张图拆。"""
+    parts = math.ceil(images * be.PANELS / CHUNK_GROUPS)
     size = math.ceil(len(lines) / parts)
     chunks = [c for c in (lines[k * size:(k + 1) * size] for k in range(parts)) if c]
-    counts = be.allocate_images(want, [[d for _, d in c] for c in chunks])
-    return list(zip(chunks, counts))
+    counts = be.allocate_images(images, [[d for _, d in c] for c in chunks])
+    return [(c, be.panel_sizes(n, len(c))) for c, n in zip(chunks, counts)]
 
 
 def syllables(text: str) -> list[str]:
@@ -388,14 +388,14 @@ def find_pronunciation(cfg, heading: str, text: str, warnings: list[str]) -> dic
 
 
 def check_style(obj) -> tuple[str, str]:
-    """返回 (画风名称, 写进 imageStyle 的完整画风)；末尾统一加上长卷的构图要求，保证各张图能拼接、图里不出字。"""
+    """返回 (画风名称, 写进 imageStyle 的画风)。三联画的构图要求和「图里不要有字」在出图时统一追加。"""
     if not isinstance(obj, dict):
         raise PlanError("输出的不是 JSON 对象")
     name = re.sub(r"\s+", "", str(obj.get("name") or "")).strip("「」『』“”\"'《》")[:12]
     style = " ".join(str(obj.get("style") or "").split()).rstrip("，。,.；; ")
     if len(style) < 15:
         raise PlanError("style 没有写，或者太短")
-    return name, f"{style[:200]}，{be.STYLE_SUFFIX}"
+    return name, style[:200]
 
 
 def design_style(cfg, heading: str, text: str, warnings: list[str], on_fail: str) -> str | None:
@@ -407,7 +407,7 @@ def design_style(cfg, heading: str, text: str, warnings: list[str], on_fail: str
     except PlanError as err:
         warnings.append(f"没能让模型推荐画风（{err}），{on_fail}")
         return None
-    print(f"  画风：{name or '（没有名称）'}——{style.removesuffix('，' + be.STYLE_SUFFIX)}")
+    print(f"  画风：{name or '（没有名称）'}——{style}")
     return style
 
 
@@ -477,7 +477,7 @@ def restyle_storyboard(episode: str) -> bool:
     sb = be.load_storyboard(sb_path)
     be.validate(sb)
     heading = f"{sb.get('title', '')}{'——' + sb['subtitle'] if sb.get('subtitle') else ''}"
-    full_text = "\n".join(t for sc in sb["scenes"] for t in sc.get("lines", []))
+    full_text = "\n".join(t for sc in sb["scenes"] for t in be.scene_lines(sc))
     warnings: list[str] = []
     style = design_style(cfg, heading, full_text, warnings, on_fail="画风没有改动")
     changed = bool(style) and style != sb.get("imageStyle")
@@ -495,7 +495,7 @@ def restyle_storyboard(episode: str) -> bool:
 
 def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, image_count: int | None = None) -> int:
     """标出容易读错的词和数字 → 推荐画风、定角色表 → 配音（用于统计时长）→ 大模型分组写提示词 → 写入 storyboard.json。
-    返回原本就在 images 里的图片数。image_count 是整集的画面数（--images），为空时大约每 30 秒一张。"""
+    返回原本就在 images 里的图片数。image_count 是整集的图片张数（--images），为空时大约每 30 秒一张、每张三段。"""
     cfg = require_llm()
     ep_dir = be.EPISODES_DIR / episode
     sb_path = ep_dir / "storyboard.json"
@@ -542,7 +542,7 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, image_
 
     ctx = f"视频标题：{heading}\n完整文案（只用来理解上下文）：\n{full_text[:8000]}"
     total_calls = sum(len(chunks) for _, _, chunks in batches)
-    print(f"正在用 {env('LLM_MODEL')} 写分镜（共 {total_calls} 段，每段通常需要 10–60 秒）…")
+    print(f"正在用 {env('LLM_MODEL')} 写分镜（共 {total_calls} 次请求，每次通常需要 10–60 秒）…")
 
     scenes: list[dict] = []
     n_img = n_ch = call = 0
@@ -550,20 +550,24 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, image_
         if chapter:
             n_ch += 1
             scenes.append(be.chapter_scene(n_ch, chapter["unit"], chapter["texts"]))
-        prev: dict | None = None  # 本段的上一个画面，让模型沿用地点和光线
-        for chunk, count in chunks:
+        prev: dict | None = None  # 本段的上一段画面，让模型沿用地点和光线
+        for chunk, sizes in chunks:
             call += 1
             started = time.time()
-            groups = plan_chunk(cfg, ctx, name, chunk, warnings, count, cast, prev)
-            for g in groups:
+            groups = plan_chunk(cfg, ctx, name, chunk, warnings, sum(sizes), cast, prev)
+            panels = [{"visual": g["visual"], "prompt": g["prompt"],
+                       "lines": [t for t, _ in chunk[g["from"] - 1:g["to"]]]} for g in groups]
+            for image_groups, image_panels in zip(be.group_panels(groups, sizes), be.group_panels(panels, sizes)):
                 n_img += 1
-                scene: dict = {"id": f"S{n_img:02d}", "visual": g["visual"], "prompt": g["prompt"]}
-                if g["cast"]:
-                    scene["cast"] = g["cast"]
-                scene["lines"] = [t for t, _ in chunk[g["from"] - 1:g["to"]]]
+                scene: dict = {"id": f"S{n_img:02d}"}
+                names = list(dict.fromkeys(n for g in image_groups for n in g["cast"]))
+                if names:
+                    scene["cast"] = names
+                scene["panels"] = image_panels
                 scenes.append(scene)
-                prev = scene
-            print(f"  [{call}/{total_calls}] {name}：{len(chunk)} 句 → {len(groups)} 个画面（{time.time() - started:.0f} 秒）")
+            prev = panels[-1] if panels else prev
+            print(f"  [{call}/{total_calls}] {name}：{len(chunk)} 句 → {len(sizes)} 张图、{len(groups)} 段画面"
+                  f"（{time.time() - started:.0f} 秒）")
 
     ep_dir.mkdir(parents=True, exist_ok=True)
     stale_images = be.count_images(ep_dir)
@@ -572,8 +576,9 @@ def create_storyboard(episode: str, md_path: Path, voice: str, rate: str, image_
         print("旧分镜已备份为 storyboard.bak.json")
     be.write_json(sb_path, be.new_storyboard(md_path, voice, rate, scenes, pron, cast, style))
     images = [s for s in scenes if s.get("type") != "chapter"]
-    seconds = sum(d for _, _, lines in sections for _, d in lines) / len(images)
-    print(f"已写好分镜：{be.rel(sb_path)}（{len(images)} 个画面，拼成一幅长卷，平均每张约 {seconds:.0f} 秒）")
+    panels_total = sum(len(s["panels"]) for s in images)
+    seconds = sum(d for _, _, lines in sections for _, d in lines) / panels_total
+    print(f"已写好分镜：{be.rel(sb_path)}（{len(images)} 张图、{panels_total} 段画面，平均每段约 {seconds:.0f} 秒）")
     if cast:
         print(f"角色表写在 storyboard.json 的 cast 里（{len(cast)} 个角色），出图时角色外貌用文字写进提示词")
     if pron:
@@ -601,7 +606,7 @@ def main() -> None:
     parser.add_argument("--force", action="store_true", help="已有 storyboard.json 时重新生成（旧文件会备份）")
     parser.add_argument("--voice", default="zh-CN-YunxiNeural", help="配音音色")
     parser.add_argument("--rate", default="+5%", help="语速，如 +5%% 或 -10%%")
-    parser.add_argument("--images", type=int, help="整集用这么多张图，不加就约每 30 秒一张")
+    parser.add_argument("--images", type=int, help="整集用这么多张图，不加就约每 30 秒一张、每张三段")
     parser.add_argument("--style", action="store_true", help="给已有的分镜按内容重新推荐画风，只改 imageStyle（旧文件会备份）")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9-]+", args.episode):

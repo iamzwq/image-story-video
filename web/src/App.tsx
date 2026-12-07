@@ -206,7 +206,7 @@ const Home: React.FC<{ list: EpisodeList | null; ready: Ready | null }> = ({ lis
       ),
     },
     { title: "新建视频", body: "粘贴文案，选好配音和图片张数。" },
-    { title: "写分镜、出图", body: "AI 把文案分成一段段画面并写好提示词，再生成插画，拼成一幅横向长卷。" },
+    { title: "写分镜、出图", body: "AI 把文案分成一段段画面并写好提示词，每三段画成一张三联插画。" },
     { title: "预览、导出", body: "在网页里直接预览，满意后导出 MP4 和封面。" },
   ];
   return (
@@ -220,7 +220,7 @@ const Home: React.FC<{ list: EpisodeList | null; ready: Ready | null }> = ({ lis
             </span>
           </>
         }
-        subtitle="AI 配音 + AI 插画长卷 + 字幕，自动排好时间线，导出横屏 16:9 MP4 和封面。"
+        subtitle="AI 配音 + AI 三联插画 + 字幕，自动排好时间线，导出横屏 16:9 MP4 和封面。"
       />
       <Card>
         <ol className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">

@@ -7,7 +7,7 @@
     npm run make -- 002                    用 texts/ 里 002 开头的文案做出 out/002.mp4 和封面 out/002-cover.jpg
     npm run make -- 002 --provider ark     指定生图平台
     npm run make -- 002 --max-cost 30      出图费用上限（默认 20 元）
-    npm run make -- 002 --images 12        新写分镜时整集用 12 张图（不加就约每 30 秒一张）
+    npm run make -- 002 --images 12        新写分镜时整集用 12 张图（不加就约每 30 秒一张、每张三段）
     npm run make -- 002 --refs             出图带参考图：先画角色定妆图，人物前后更一致（每张图多约 0.05 元）
 
 已经完成的步骤会跳过（已有分镜、已有图片），中途中断后重新运行即可接着做。
@@ -58,7 +58,7 @@ def missing_images(episode: str) -> list[dict]:
 
 
 def check_prompts(episode: str, missing: list[dict]) -> None:
-    if missing and not any((sc.get("prompt") or "").strip() for sc in missing):
+    if missing and not any(be.has_prompts(sc) for sc in missing):
         be.die(
             f"分镜里还没有出图提示词（可能是 npm run voice 生成的草稿），没法自动出图。\n"
             f"  可以运行 npm run storyboard -- {episode} --force 让大模型重写分镜，或者让 AI 助手补上提示词，再重新运行。"
@@ -100,7 +100,7 @@ def main() -> None:
                         help="出图时带参考图：先画角色定妆图，人物前后更一致；Seedream 5.5 每张参考图另收 0.05 元")
     parser.add_argument("--voice", default="zh-CN-YunxiNeural", help="新写分镜时使用的配音音色")
     parser.add_argument("--rate", default="+5%", help="新写分镜时使用的语速，如 +5%% 或 -10%%")
-    parser.add_argument("--images", type=int, help="新写分镜时，整集用这么多张图（不加就约每 30 秒一张）")
+    parser.add_argument("--images", type=int, help="新写分镜时，整集用这么多张图（不加就约每 30 秒一张、每张三段）")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9-]+", args.episode):
         be.die("集数编号只能包含字母、数字和 -（例如 002）")
@@ -187,7 +187,7 @@ def main() -> None:
         ids = ",".join(info["filled"])
         refs = " --refs" if args.refs else ""
         print(f"注意：{', '.join(info['filled'])} 没能生成图片，成片里暂时用了相邻画面。"
-              f"修改这些分镜的 prompt 后，运行 npm run images -- {episode} --only {ids}{refs}，再运行 npm run render -- {episode}")
+              f"修改这些图的各段 prompt 后，运行 npm run images -- {episode} --only {ids}{refs}，再运行 npm run render -- {episode}")
     if stale_images:
         be.warn_stale_images(episode, stale_images)
 
