@@ -21,8 +21,13 @@ def read_env(root: Path) -> dict[str, str]:
         key, value = key.strip(), value.strip()
         if not sep or not key:
             continue
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-            value = value[1:-1]
+        if value and value[0] in "'\"":
+            q = value[0]
+            end = value.find(q, 1)
+            if end > 0 and (end == len(value) - 1 or value[end + 1:].lstrip().startswith("#")):
+                value = value[1:end]
+            else:
+                value = value.split(" #", 1)[0].strip()
         else:
             value = value.split(" #", 1)[0].strip()
         if value:

@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import wave
 from array import array
 from concurrent.futures import ThreadPoolExecutor
@@ -166,9 +167,13 @@ def parse_script(md_path: Path) -> list[dict]:
     raw = re.sub(r"<br\s*/?>", "\n", raw, flags=re.I)
     lines = raw.splitlines()
     units: list[dict] = []
+    in_fence = False
     for raw_line in lines[front_matter_end(lines):]:
         s = raw_line.strip()
-        if not s or is_layout_line(s):
+        if FENCE_RE.match(s):
+            in_fence = not in_fence
+            continue
+        if in_fence or not s or is_layout_line(s):
             continue
         text, level = clean_md_line(s)
         if not speakable(text):
@@ -195,12 +200,29 @@ def titles_from_filename(md_path: Path) -> tuple[str, str]:
     return title.strip() or name, subtitle.strip()
 
 
+def script_matches(filename: str, episode: str) -> bool:
+    """判断文案文件名是否属于 episode，避免 01 误匹配到 010.xxx.md 或 001 误匹配到 001-2.md。"""
+    stem = filename[:-3] if filename.lower().endswith(".md") else filename
+    ep = episode.lower()
+    low = stem.lower()
+    if not low.startswith(ep):
+        return False
+    rest = low[len(ep):]
+    if not rest:
+        return True
+    if rest[0].isascii() and rest[0].isalnum():
+        return False
+    if rest[0] == "-" and len(rest) > 1 and rest[1].isascii() and rest[1].isalnum():
+        return False
+    return True
+
+
 def find_script(episode: str, explicit: str | None) -> Path | None:
     if explicit:
         p = Path(explicit)
         return p if p.is_absolute() else (Path.cwd() / p)
     for folder in (SCRIPTS_DIR, ROOT):  # 根目录：兼容旧的存放位置
-        found = sorted(p for p in folder.glob(f"{episode}*.md") if p.is_file())
+        found = sorted(p for p in folder.glob(f"{episode}*.md") if p.is_file() and script_matches(p.name, episode))
         if found:
             return found[0]
     return None
@@ -356,17 +378,35 @@ def clip_infos(tts_texts: list[str], voice: str, rate: str) -> dict[str, tuple[i
         return dict(zip(uniq, pool.map(lambda t: clip_info(t, voice, rate), uniq)))
 
 
+def replace_file(src: Path, dest: Path, retries: int = 8) -> None:
+    """原子替换目标文件；Windows 上遇到预览或杀毒短暂占用时退避重试。"""
+    for attempt in range(retries):
+        try:
+            src.replace(dest)
+            return
+        except PermissionError:
+            if attempt == retries - 1:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 def write_narration(path: Path, plan: list, voice: str, rate: str) -> None:
-    """按拼接步骤写出整条配音：数字是一段静音的采样数，文字是一句配音（裁掉首尾静音后）。"""
+    """按拼接步骤写出整条配音：先写临时文件再原子替换，避免中途失败留下损坏文件。"""
     texts = list(dict.fromkeys(step for step in plan if isinstance(step, str)))
     with ThreadPoolExecutor(max_workers=8) as pool:
         audio = dict(zip(texts, pool.map(lambda t: load_tts(t, voice, rate)[0], texts)))
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(SAMPLE_RATE)
-        for step in plan:
-            w.writeframes(b"\x00\x00" * step if isinstance(step, int) else audio[step])
+    tmp = path.with_name(f".{path.stem}.{os.getpid()}.tmp.wav")
+    try:
+        with wave.open(str(tmp), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(SAMPLE_RATE)
+            for step in plan:
+                w.writeframes(b"\x00\x00" * step if isinstance(step, int) else audio[step])
+        replace_file(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def narration_current(path: Path, stamp: Path, key: str) -> bool:
@@ -408,7 +448,7 @@ def normalize_loudness(path: Path) -> tuple[float, float] | None:
          "-ar", str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le", str(tmp)],
         check=True,
     )
-    tmp.replace(path)
+    replace_file(tmp, path)
     after = measure_loudness(path)
     return float(stats["input_i"]), float(after["input_i"]) if after else TARGET_LUFS
 
@@ -421,7 +461,8 @@ def visible_len(s: str) -> float:
 
 
 def char_times(display: str, tts_text: str, mapping: list[int], words: list) -> tuple[list, list]:
-    """把逐词时间戳落到显示文字的每个字上；返回 (每字时间, 每字所属词序号)。"""
+    """把逐词时间戳落到显示文字的每个字上；返回 (每字时间, 每字所属词序号)。
+    局部窗口未命中时对多字词放宽搜索窗口以重新同步，避免跳过数字/符号后整句后续时间戳全部失配。"""
     t_times: list = [None] * len(tts_text)
     t_word: list = [None] * len(tts_text)
     pos = 0
@@ -430,6 +471,8 @@ def char_times(display: str, tts_text: str, mapping: list[int], words: list) -> 
         if not w:
             continue
         idx = tts_text.find(w, pos, pos + len(w) + 8)
+        if idx < 0 and len(w) >= 2:
+            idx = tts_text.find(w, pos, pos + len(w) + 48)
         if idx < 0:
             continue
         n = len(w)
@@ -510,16 +553,31 @@ def line_captions(display: str, tts_text: str, mapping: list[int], words: list, 
         if not text:
             continue
         caps.append({"text": text, "start": t0 + ts[0][0] if ts else None, "end": t0 + ts[-1][1] if ts else None})
-    # 补齐没有对上时间戳的片段：按字数在相邻片段之间插值
-    for i, c in enumerate(caps):
-        if c["start"] is None:
-            prev_end = caps[i - 1]["end"] if i > 0 and caps[i - 1]["end"] is not None else t0
-            nxt = next((x["start"] for x in caps[i + 1:] if x["start"] is not None), t1)
-            c["start"], c["end"] = prev_end, max(prev_end + 0.3, nxt)
-    for i in range(len(caps) - 1):  # 同一句内的字幕首尾相接，避免闪烁
-        caps[i]["end"] = caps[i + 1]["start"]
+    # 补齐没有对上时间戳的连续片段：按字数比例在相邻有效时间之间均分，避免重叠或 0 秒闪断
+    i = 0
+    while i < len(caps):
+        if caps[i]["start"] is not None:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(caps) and caps[j + 1]["start"] is None:
+            j += 1
+        lo = caps[i - 1]["end"] if i > 0 and caps[i - 1]["end"] is not None else t0
+        hi = caps[j + 1]["start"] if j + 1 < len(caps) and caps[j + 1]["start"] is not None else t1
+        if hi <= lo:
+            hi = lo + 0.25 * (j - i + 1)
+        weights = [max(1.0, visible_len(caps[k]["text"])) for k in range(i, j + 1)]
+        total_w = sum(weights)
+        cur = lo
+        for k, w in zip(range(i, j + 1), weights):
+            nxt_t = cur + (hi - lo) * (w / total_w)
+            caps[k]["start"], caps[k]["end"] = cur, nxt_t
+            cur = nxt_t
+        i = j + 1
+    for i in range(len(caps) - 1):  # 同一句内的字幕首尾相接，避免闪烁或倒挂
+        caps[i]["end"] = max(caps[i]["start"], caps[i + 1]["start"])
     if caps:
-        caps[-1]["end"] = min(t1, caps[-1]["end"] + 0.25)
+        caps[-1]["end"] = max(caps[-1]["start"] + 0.1, min(t1, caps[-1]["end"] + 0.25))
     return caps
 
 
@@ -527,15 +585,70 @@ def finalize_captions(caps: list[dict]) -> list[dict]:
     caps.sort(key=lambda c: c["start"])
     for i, c in enumerate(caps):
         if i + 1 < len(caps):
-            gap = caps[i + 1]["start"] - c["end"]
-            # 句间停顿很短时让上一条字幕停留到下一条出现，避免字幕闪断
-            c["end"] = caps[i + 1]["start"] if gap < 0.6 else min(c["end"], caps[i + 1]["start"])
-        c["end"] = max(c["end"], c["start"] + 0.2)
+            nxt = caps[i + 1]["start"]
+            gap = nxt - c["end"]
+            # 句间停顿很短时让上一条字幕停留到下一条出现，避免字幕闪断；绝不越过下一条起点造成重叠
+            c["end"] = nxt if gap < 0.6 else min(c["end"], nxt)
+            c["end"] = min(nxt, max(c["end"], c["start"] + 0.2))
+            if c["end"] < c["start"]:
+                c["end"] = c["start"]
+        else:
+            c["end"] = max(c["end"], c["start"] + 0.2)
         c["start"], c["end"] = round(c["start"], 3), round(c["end"], 3)
     return caps
 
 
 # ---------------------------------------------------------------- 分镜草稿
+
+
+OPEN_QUOTES = {"“": "”", "「": "」", "『": "』", "（": "）"}
+CLOSE_QUOTES = set(OPEN_QUOTES.values())
+
+
+def split_sentences(text: str) -> list[str]:
+    """按句末标点拆分长段，优先不在中文引号/括号内部拆断，避免出现孤立的半边引号。"""
+    parts: list[str] = []
+    start = 0
+    depth = 0
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in OPEN_QUOTES:
+            depth += 1
+        elif ch in CLOSE_QUOTES and depth > 0:
+            depth -= 1
+            # 引号内以句末标点收尾（如「……。”」），闭合后若回到引号外就是一个完整句子断点
+            if depth == 0 and i > start and text[i - 1] in "。！？!?":
+                j = i + 1
+                while j < n and text[j] in CLOSERS:
+                    j += 1
+                seg = text[start:j].strip()
+                if seg:
+                    parts.append(seg)
+                start = i = j
+                continue
+        elif ch in "。！？!?" and depth == 0:
+            j = i + 1
+            while j < n and (text[j] in "。！？!?" or text[j] in CLOSERS):
+                j += 1
+            seg = text[start:j].strip()
+            if seg:
+                parts.append(seg)
+            start = i = j
+            continue
+        i += 1
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    # 若引号未闭合或单段引语特别长（>120 字），再按常规句号拆分
+    out: list[str] = []
+    for p in parts:
+        if len(p) > 120:
+            sub = [s.strip() for s in SENTENCE_RE.findall(p) if s.strip()]
+            out.extend(sub or [p])
+        else:
+            out.append(p)
+    return out or [text]
 
 
 def script_pieces(md_path: Path) -> list[tuple[dict, list[str]]]:
@@ -546,8 +659,7 @@ def script_pieces(md_path: Path) -> list[tuple[dict, list[str]]]:
     pieces: list[tuple[dict, list[str]]] = []
     for u in units:
         if u["kind"] == "line" and len(u["text"]) > 45:
-            parts = [p.strip() for p in SENTENCE_RE.findall(u["text"]) if p.strip()]
-            pieces.append((u, parts or [u["text"]]))
+            pieces.append((u, split_sentences(u["text"])))
         else:
             pieces.append((u, [u["text"]] if u["text"] else []))
     return pieces
@@ -765,7 +877,13 @@ def rel(p: Path) -> str:
 
 
 def write_json(path: Path, data) -> None:
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        replace_file(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def read_registry() -> list[dict]:
@@ -827,6 +945,22 @@ def load_storyboard(sb_path: Path) -> dict:
 
 
 def validate(sb: dict) -> None:
+    if "fps" in sb:
+        fps = sb["fps"]
+        if isinstance(fps, bool) or not isinstance(fps, int) or not 15 <= fps <= 60:
+            die(f"storyboard.json 的 fps 必须是 15 到 60 之间的整数（实际为 {fps!r}）")
+    if sb.get("pauses") is not None:
+        pauses = sb["pauses"]
+        if not isinstance(pauses, dict):
+            die("storyboard.json 的 pauses 必须是对象")
+        for k, v in pauses.items():
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+                die(f"pauses.{k} 必须是非负数字（实际为 {v!r}）")
+    if sb.get("pronunciation") is not None:
+        pron = sb["pronunciation"]
+        if not isinstance(pron, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
+                                                 for k, v in pron.items()):
+            die('storyboard.json 的 pronunciation 格式应为 {"原文": "念法", ...}，键值都不能为空')
     scenes = sb.get("scenes")
     if not isinstance(scenes, list) or not scenes:
         die("storyboard.json 里没有 scenes")
@@ -1135,9 +1269,9 @@ def build(episode: str, args: argparse.Namespace | None = None, verbose: bool = 
         if loudness is not None:
             # 成片由 Remotion 输出为双声道（两个声道都是这条配音），实测响度比单声道高约 3 LU
             print(f"配音响度：{loudness[0]:.1f} LUFS → {loudness[1]:.1f} LUFS（成片为双声道，约 {loudness[1] + 3:.0f} LUFS）")
-            NARRATION_CACHE.mkdir(parents=True, exist_ok=True)
-            st = narration.stat()
-            write_json(stamp, {"key": audio_key, "size": st.st_size, "mtime": st.st_mtime_ns})
+        NARRATION_CACHE.mkdir(parents=True, exist_ok=True)
+        st = narration.stat()
+        write_json(stamp, {"key": audio_key, "size": st.st_size, "mtime": st.st_mtime_ns})
 
     timeline = {
         "version": 1, "episode": episode,

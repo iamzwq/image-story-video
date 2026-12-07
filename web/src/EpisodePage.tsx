@@ -375,7 +375,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
                   type="button"
                   className="w-40 flex-none cursor-zoom-in overflow-hidden rounded-base border-2 border-ink shadow-brutal-sm"
                   title="看大图"
-                  onClick={() => setDialog({ kind: "zoom", url: cover.url, alt: "??" })}
+                  onClick={() => setDialog({ kind: "zoom", url: cover.url, alt: "封面" })}
                 >
                   <img src={cover.url} alt="封面" className="block w-full" />
                 </button>
@@ -487,7 +487,6 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
           ) : null}
           {!saved ? (
             <ScriptCard
-              key={detail.script?.text ?? ""}
               detail={detail}
               locked={locked}
               startOpen
@@ -513,7 +512,6 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
                 onZoom={(url, alt) => setDialog({ kind: "zoom", url, alt })}
               />
               <ScriptCard
-                key={detail.script?.text ?? ""}
                 detail={detail}
                 locked={locked}
                 startOpen={false}
@@ -627,6 +625,16 @@ const ScriptCard: React.FC<{
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const changed = text !== originalText || title !== original.title || subtitle !== original.subtitle;
+  const changedRef = useRef(changed);
+  changedRef.current = changed;
+  // 外部（命令行或轮询）更新文案时，仅在本地没有未保存编辑时同步，避免冲掉正在输入的内容
+  useEffect(() => {
+    if (!changedRef.current) {
+      setTitle(original.title);
+      setSubtitle(original.subtitle);
+      setText(originalText);
+    }
+  }, [original.title, original.subtitle, originalText]);
   useEffect(() => {
     onDirty(changed);
   }, [changed, onDirty]);
@@ -785,6 +793,7 @@ const ImagesDialog: React.FC<{
   const [estimate, setEstimate] = useState<Estimate | null>(null);
   const [error, setError] = useState<{ text: string; code: string } | null>(null);
   const [maxCost, setMaxCost] = useState<number | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -820,13 +829,16 @@ const ImagesDialog: React.FC<{
       onClose={onClose}
       actions={
         <>
-          <Button onClick={onClose}>取消</Button>
+          <Button onClick={onClose} disabled={submitting}>取消</Button>
           <Button
             variant="primary"
-            disabled={!estimate || estimate.count === 0}
-            onClick={() => onStart({ mode: req.mode, ids: req.ids, refs, maxCost: maxCost ?? 20 })}
+            disabled={submitting || !estimate || estimate.count === 0}
+            onClick={() => {
+              setSubmitting(true);
+              onStart({ mode: req.mode, ids: req.ids, refs, maxCost: maxCost ?? 20 });
+            }}
           >
-            <ImagePlus />
+            {submitting ? <Spinner /> : <ImagePlus />}
             开始出图
           </Button>
         </>
@@ -893,15 +905,23 @@ const MakeDialog: React.FC<{
 }> = ({ hasStoryboard, onClose, onStart }) => {
   const [maxCost, setMaxCost] = useState(20);
   const [refs, setRefs] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   return (
     <Dialog
       title="一键生成视频"
       onClose={onClose}
       actions={
         <>
-          <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" onClick={() => onStart({ maxCost, refs })}>
-            <Zap />
+          <Button onClick={onClose} disabled={submitting}>取消</Button>
+          <Button
+            variant="primary"
+            disabled={submitting}
+            onClick={() => {
+              setSubmitting(true);
+              onStart({ maxCost, refs });
+            }}
+          >
+            {submitting ? <Spinner /> : <Zap />}
             开始
           </Button>
         </>
@@ -916,7 +936,7 @@ const MakeDialog: React.FC<{
         <Checkbox checked={refs} onChange={setRefs}>
           带参考图：先给角色画定妆图，人物前后更一致，费用会多一些
         </Checkbox>
-        <Hint>5 分钟的视频大约要 15–30 分钟。没画成的图（通常是审核没过）先用相邻画面代替，结束后可以单独重画。</Hint>
+        <Hint>导出时间随视频时长增长（10–20 分钟约需 10–30 分钟）。没画成的图先用相邻画面代替，结束后可以单独重画。</Hint>
       </div>
     </Dialog>
   );
@@ -928,15 +948,23 @@ const RewriteDialog: React.FC<{
   onStart: (opts: StoryboardOptions) => void;
 }> = ({ initial, onClose, onStart }) => {
   const [opts, setOpts] = useState(initial);
+  const [submitting, setSubmitting] = useState(false);
   return (
     <Dialog
       title="AI 重写分镜"
       onClose={onClose}
       actions={
         <>
-          <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" onClick={() => onStart(opts)}>
-            <Sparkles />
+          <Button onClick={onClose} disabled={submitting}>取消</Button>
+          <Button
+            variant="primary"
+            disabled={submitting}
+            onClick={() => {
+              setSubmitting(true);
+              onStart(opts);
+            }}
+          >
+            {submitting ? <Spinner /> : <Sparkles />}
             重写分镜
           </Button>
         </>

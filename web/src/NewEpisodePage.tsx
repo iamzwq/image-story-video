@@ -183,7 +183,7 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
               <Radio value="make" disabled={imageMissing} className={modeTile}>
                 <span className="flex flex-col gap-0.5">
                   <strong className="font-black">一键生成</strong>
-                  <span className="text-label text-muted">从分镜一直做到导出。5 分钟的视频约 15–30 分钟、出图 1–2 元。</span>
+                  <span className="text-label text-muted">从分镜一直做到导出，7–8 张图出图约 1–2 元，导出时间随视频时长而定。</span>
                 </span>
               </Radio>
             </RadioGroup>

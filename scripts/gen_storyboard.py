@@ -382,25 +382,55 @@ def cn_value(run: str) -> int:
             number = 0
         else:
             section += number
-            total = (total + section) * CN_BIG[c] if c == "亿" else total + section * CN_BIG[c]
+            if c == "亿":
+                total = ((total + section) or 1) * CN_BIG[c]
+            else:
+                total += (section or (1 if total == 0 else 0)) * CN_BIG[c]
             section = number = 0
     return total + section + number
 
 
+NUM_EXPR_RE = re.compile(r"(\d+)/(\d+)|(\d+(?:\.\d+)?)(%|‰)|\d+")
+
+
+def expected_numbers(word: str) -> list[int]:
+    """按中文口语朗读顺序提取 word 中的期望数字序列：
+    分数 a/b 念作「b 分之 a」→ [b, a]；百分比 x% 念作「百分之 x」→ [100, ...x]；其余保持原顺序。"""
+    want: list[int] = []
+    for m in NUM_EXPR_RE.finditer(word):
+        if m.group(1) is not None:  # 分数 a/b → 分母在前、分子在后
+            want.extend((int(m.group(2)), int(m.group(1))))
+        elif m.group(3) is not None:  # 百分号 / 千分号
+            want.append(100 if m.group(4) == "%" else 1000)
+            want.extend(int(d) for d in re.findall(r"\d+", m.group(3)))
+        else:
+            want.append(int(m.group(0)))
+    return want
+
+
 def number_reading_ok(word: str, say: str) -> bool:
-    """核对数字说法的念法：原文里的汉字要按顺序原样保留，念出来的数要和原文的阿拉伯数字一一对得上。
-    例如 公元前221年 → 公元前二百二十一年、1.5万人 → 一点五万人、3-5年 → 三到五年、10% → 百分之十。"""
-    pieces, pos = [], 0
+    """核对数字说法的念法：原文里的汉字要按顺序原样保留，念出来的数要与原文按口语顺序一一对应。
+    例如 公元前221年 → 公元前二百二十一年、1.5万人 → 一点五万人、3-5年 → 三到五年、10% → 百分之十、1/100 → 百分之一。"""
+    pieces, pos, ok = [], 0, True
     for seg in HANZI_RE.findall(re.sub(r"\d+", " ", word)):
         i = say.find(seg, pos)
         if i < 0:
-            return False
+            ok = False
+            break
         pieces.append(say[pos:i])
         pos = i + len(seg)
-    pieces.append(say[pos:])
-    spoken = re.sub("[百千万]分之", "、", "、".join(pieces))  # 百分之十 里的「百」不是数
-    want = sorted(int(d) for d in re.findall(r"\d+", word))
-    return want == sorted(cn_value(run) for run in CN_NUMBER_RE.findall(spoken))
+    if ok:
+        pieces.append(say[pos:])
+        got = [cn_value(run) for run in CN_NUMBER_RE.findall("、".join(pieces))]
+        if expected_numbers(word) == got:
+            return True
+    # 兼容口语化大单位小数展开，例如 3.5万人 → 三万五千人（此时「万」被拆进了数字里）
+    m = re.fullmatch(r"([^\d]*?)(\d+\.\d+)([万亿])([^\d]*)", word)
+    if m and say.startswith(m.group(1)) and say.endswith(m.group(4)):
+        mid = say[len(m.group(1)):len(say) - len(m.group(4)) if m.group(4) else len(say)]
+        if CN_NUMBER_RE.fullmatch(mid):
+            return round(float(m.group(2)) * CN_BIG[m.group(3)]) == cn_value(mid)
+    return False
 
 
 def number_isolated(word: str, text: str) -> bool:

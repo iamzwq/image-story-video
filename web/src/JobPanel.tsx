@@ -41,32 +41,48 @@ const COMMAND_LABELS: [RegExp, string][] = [
   [/make_video\.py/, "一键生成"],
 ];
 
+const REMOTION_PHASE: Record<string, string> = {
+  rendered: "渲染画面",
+  rendering: "渲染画面",
+  encoded: "编码视频",
+  encoding: "编码视频",
+  stitched: "合成成片",
+  stitching: "合成成片",
+};
+
 /** 从日志里找出当前步骤和进度：脚本会打印「[3/40] …」「已合成 10/40」，Remotion 会打印「Rendered 120/3000」 */
 const parseProgress = (lines: string[]) => {
   let stage = "";
+  let subStage = "";
   let progress: [number, number] | null = null;
   for (const raw of lines) {
     const line = raw.trim();
     if (line.startsWith("$ ")) {
       stage = COMMAND_LABELS.find(([re]) => re.test(line))?.[1] ?? "";
+      subStage = "";
       progress = null;
       continue;
     }
     const header = /^=+ \[(\d+)\/(\d+)\] (.+?) =+$/.exec(line);
     if (header) {
       stage = `第 ${header[1]}/${header[2]} 步：${header[3]}`;
+      subStage = "";
       progress = null;
       continue;
     }
-    const m =
-      /^\[(\d+)\/(\d+)\]/.exec(line) ??
-      /已合成 (\d+)\/(\d+)/.exec(line) ??
-      /(?:Rendered|Rendering|Encoded|Encoding|Stitched|Stitching)\D*?(\d+)\s*\/\s*(\d+)/i.exec(line);
+    const remotion = /(Rendered|Rendering|Encoded|Encoding|Stitched|Stitching)\D*?(\d+)\s*\/\s*(\d+)/i.exec(line);
+    if (remotion) {
+      subStage = REMOTION_PHASE[remotion[1].toLowerCase()] ?? "";
+      progress = [Number(remotion[2]), Number(remotion[3])];
+      continue;
+    }
+    const m = /^\[(\d+)\/(\d+)\]/.exec(line) ?? /已合成 (\d+)\/(\d+)/.exec(line);
     if (m) {
+      subStage = "";
       progress = [Number(m[1]), Number(m[2])];
     }
   }
-  return { stage, progress };
+  return { stage: subStage && stage ? `${stage} · ${subStage}` : stage || subStage, progress };
 };
 
 export const JobPanel: React.FC<{ job: Job; onFinished: () => void }> = ({ job, onFinished }) => {

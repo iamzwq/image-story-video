@@ -71,8 +71,8 @@ export const ChapterCard: React.FC<{ scene: ChapterScene }> = ({ scene }) => {
             textShadow: "0 6px 30px rgba(0,0,0,0.6)",
           }}
         >
-          {lines.map((line) => (
-            <div key={line} style={{ whiteSpace: "nowrap" }}>
+          {lines.map((line, i) => (
+            <div key={i} style={{ whiteSpace: "nowrap" }}>
               {line}
             </div>
           ))}

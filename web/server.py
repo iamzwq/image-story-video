@@ -340,12 +340,14 @@ class Scripts:
         return {m.group(0) for _, names in self.folders for _, name in names if (m := re.match(r"\d+", name))}
 
     def find(self, ep: str) -> Path | None:
-        """和 be.find_script 一样：先找 texts/，文件名以集数开头的 .md 里按名字排第一个的。"""
+        """和 be.find_script 一样：先找 texts/，按边界规则匹配集数，避免 01 误命中 010.xxx.md。"""
         key = os.path.normcase(ep)
         for folder, names in self.folders:
             i = bisect.bisect_left(names, (key,))
-            if i < len(names) and names[i][0].startswith(key):
-                return folder / names[i][1]
+            while i < len(names) and names[i][0].startswith(key):
+                if be.script_matches(names[i][1], ep):
+                    return folder / names[i][1]
+                i += 1
         return None
 
 
@@ -534,7 +536,8 @@ def detail(ep: str) -> dict:
 
 
 def clean_title(value, name: str, required: bool) -> str:
-    text = " ".join(str(value or "").split()).translate(FILENAME_SAFE).replace("——", "—").strip(" .")
+    raw = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or ""))
+    text = " ".join(raw.split()).translate(FILENAME_SAFE).replace("——", "—").strip(" .")
     if required and not text:
         raise HttpError(400, f"请填写{name}")
     if len(text) > 60:
@@ -830,9 +833,22 @@ class JobQueue:
             if job.cancelled:
                 kill_tree(proc)
             assert proc.stdout is not None
-            for line in proc.stdout:  # 进度条用 \r 刷新的行也会按行读出来
-                self._log(job, line)
+            stdout = proc.stdout
+
+            def drain() -> None:
+                with contextlib.suppress(OSError, ValueError):
+                    for line in stdout:  # 进度条用 \r 刷新的行也会按行读出来
+                        self._log(job, line)
+
+            # 独立线程读输出：主进程退出后即便孙进程残留占着管道，也最多等 3 秒就释放，避免永久卡死整个任务队列
+            reader = threading.Thread(target=drain, daemon=True)
+            reader.start()
             code = proc.wait()
+            reader.join(timeout=3.0)
+            if reader.is_alive():
+                kill_tree(proc)
+            with contextlib.suppress(OSError):
+                stdout.close()
             if code != 0:
                 if not job.cancelled:
                     self._log(job, f"（退出码 {code}）")
@@ -1115,8 +1131,12 @@ def reveal(path: Path) -> None:
         raise HttpError(404, "还没有导出视频")
     try:
         if sys.platform == "win32":
-            # explorer 要求 /select, 后面紧跟带引号的路径，用列表传参会把整段加上引号导致选不中
-            subprocess.Popen(f'explorer /select,"{path}"')
+            # explorer 的 /select, 把英文逗号当参数分隔符；路径含逗号时退回直接打开所在文件夹
+            if "," in str(path):
+                os.startfile(str(path.parent))
+            else:
+                # explorer 要求 /select, 后面紧跟带引号的路径，用列表传参会把整段加上引号导致选不中
+                subprocess.Popen(f'explorer /select,"{path}"')
         elif sys.platform == "darwin":
             subprocess.Popen(["open", "-R", str(path)])
         else:
@@ -1206,7 +1226,12 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": "网页后台出错了，详情见运行 npm run web 的终端窗口"}, 500)
 
     def read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise HttpError(400, "Content-Length 格式不对") from None
+        if length < 0:
+            raise HttpError(400, "Content-Length 不能为负数")
         if length > 10_000_000:
             raise HttpError(413, "内容太大")
         raw = self.rfile.read(length) if length > 0 else b""

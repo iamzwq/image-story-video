@@ -79,13 +79,25 @@ REWRITE_PROMPT = (
 
 
 def image_kind(data: bytes) -> str | None:
-    if data.startswith(b"\x89PNG"):
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "png"
     if data.startswith(b"\xff\xd8"):
         return "jpeg"
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp"
     return None
+
+
+def image_complete(data: bytes) -> bool:
+    """校验图片头与尾结构是否完整，防止网络截断保存半张花屏残图。"""
+    kind = image_kind(data)
+    if kind == "jpeg":
+        return data.rstrip(b"\x00").endswith(b"\xff\xd9")
+    if kind == "png":
+        return b"IEND" in data[-32:]
+    if kind == "webp":
+        return len(data) >= int.from_bytes(data[4:8], "little") + 8
+    return False
 
 
 @dataclass
@@ -131,7 +143,7 @@ class Provider:
             url = next(part["image"] for part in content if part.get("image"))
         except (KeyError, IndexError, TypeError, StopIteration):
             raise ApiError(f"返回结果里没有图片：{json.dumps(data, ensure_ascii=False)[:300]}") from None
-        return download(url)
+        return download(url, validator=image_complete)
 
     def _ark(self, prompt: str, size: tuple[int, int], refs: list[str]) -> bytes:
         payload: dict = {
@@ -157,7 +169,7 @@ class Provider:
         if item.get("b64_json"):
             return base64.b64decode(item["b64_json"])
         if item.get("url"):
-            return download(item["url"])
+            return download(item["url"], validator=image_complete)
         raise ApiError("返回结果里没有图片数据")
 
 
@@ -279,6 +291,8 @@ def save_image(data: bytes, dest_dir: Path, scene_id: str, keep_png: bool) -> Pa
     kind = image_kind(data)
     if kind is None:
         raise ApiError("平台返回的数据不是图片")
+    if not image_complete(data):
+        raise ApiError("图片数据不完整（可能传输中断），未保存")
     dest_dir.mkdir(parents=True, exist_ok=True)
     tmp = dest_dir / f".{scene_id}.{threading.get_ident()}.tmp"
     if kind == "png" and not keep_png:
@@ -298,11 +312,12 @@ def save_image(data: bytes, dest_dir: Path, scene_id: str, keep_png: bool) -> Pa
         out_tmp = tmp.with_suffix(".bin")
         out_tmp.write_bytes(data)
         final = dest_dir / f"{scene_id}.{'jpg' if kind == 'jpeg' else kind}"
+    # 先原子替换新图，成功后再清理旧扩展名文件，避免替换失败时连旧图一起丢失
+    be.replace_file(out_tmp, final)
     for ext in be.IMAGE_EXTS:
         for old in (dest_dir / f"{scene_id}{ext}", dest_dir / f"{scene_id}{ext.upper()}"):
             if old != final and old.exists():
-                old.unlink()
-    out_tmp.replace(final)
+                old.unlink(missing_ok=True)
     return final
 
 
@@ -499,8 +514,9 @@ def run_jobs(sheet_jobs: list[Job], scene_jobs: list[Job], sb: dict, args: argpa
         sc = job.scene
         limit = ref_limit(job.provider.model) if use_refs else 0
         sheet_dir = job.dest / be.CAST_DIR
-        names = plan_refs(sc, cast, limit, lambda n: be.find_cast_image(sheet_dir, n) is not None)
-        uris = [ref_uri(be.find_cast_image(sheet_dir, n)) for n in names]
+        sheet_files = {n: p for n in cast if (p := be.find_cast_image(sheet_dir, n)) is not None}
+        names = plan_refs(sc, cast, limit, lambda n: n in sheet_files)
+        uris = [ref_uri(sheet_files[n]) for n in names]
         job.refs = names
 
         def attempt(text: str) -> Path:
@@ -693,6 +709,9 @@ def run(args: argparse.Namespace) -> dict:
         return result
     if cost:
         print(f"预计共约 {cost:.2f} 元（参考价，以平台账单为准；审核未通过或失败的不收费）")
+    unknown_price = [p.model for p, _, todo, _, _ in batches if todo and estimate(p.model) is None]
+    if args.max_cost is not None and unknown_price:
+        print(f"注意：{', '.join(dict.fromkeys(unknown_price))} 不在内置价格表里，--max-cost 无法预估其实际费用")
     if args.max_cost is not None and cost > args.max_cost:
         be.die(f"预计费用约 {cost:.2f} 元，超过了上限 {args.max_cost:g} 元，已停止，没有产生费用。"
                f"确认没问题的话，用 --max-cost 调高上限后重新运行")
@@ -723,10 +742,12 @@ def run(args: argparse.Namespace) -> dict:
     done = [(job, path) for job, path in out.done if not job.sheet]
     failed = [(job, reason) for job, reason in out.failed if not job.sheet]
     if out.fixed:
-        for sc in sb["scenes"]:
+        # 重新读取最新 storyboard.json 再合并改写后的提示词，避免覆盖出图期间的其他改动
+        latest = be.load_storyboard(sb_path)
+        for sc in latest["scenes"]:
             if sc["id"] in out.fixed:
                 sc["prompt"] = out.fixed[sc["id"]]
-        be.write_json(sb_path, sb)
+        be.write_json(sb_path, latest)
         print(f"有 {len(out.fixed)} 个分镜的提示词被大模型改写后才通过审核，新提示词已写回 storyboard.json："
               f"{', '.join(sorted(out.fixed))}")
     sheet_done = [(job, path) for job, path in out.done if job.sheet]

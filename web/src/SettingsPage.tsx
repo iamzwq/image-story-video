@@ -55,6 +55,7 @@ const describeModel = (m: ModelInfo) =>
 export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => {
   const [data, setData] = useState<Settings | null>(null);
   const [form, setForm] = useState<Form>({});
+  const [customModel, setCustomModel] = useState<Record<ProviderKey, boolean>>({ ark: false, bailian: false });
   const [cleared, setCleared] = useState<Record<string, boolean>>({});
   const [status, setStatus] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -68,6 +69,12 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
         ...SECRET_KEYS.map((k) => [k, ""]),
       ]),
     );
+    setCustomModel({
+      ark: Boolean(s.values.ARK_IMAGE_MODEL?.value) && !s.models.ark.some((m) => m.id === s.values.ARK_IMAGE_MODEL?.value),
+      bailian:
+        Boolean(s.values.DASHSCOPE_IMAGE_MODEL?.value) &&
+        !s.models.bailian.some((m) => m.id === s.values.DASHSCOPE_IMAGE_MODEL?.value),
+    });
     setCleared({});
   };
 
@@ -79,7 +86,7 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
 
   const dirty =
     data !== null &&
-    (PLAIN_KEYS.some((k) => (form[k] ?? "") !== (data.values[k]?.value ?? "")) ||
+    (PLAIN_KEYS.some((k) => (form[k] ?? "").trim() !== (data.values[k]?.value ?? "").trim()) ||
       SECRET_KEYS.some((k) => form[k] || cleared[k]));
   useLeaveGuard(dirty);
 
@@ -171,9 +178,10 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
   const providerCard = (key: ProviderKey) => {
     const p = PROVIDERS[key];
     const models = data.models[key];
-    const current = form[p.modelVar] || p.defaultModel;
+    const rawModel = form[p.modelVar] ?? "";
+    const custom = customModel[key];
+    const current = rawModel.trim() || p.defaultModel;
     const info = models.find((m) => m.id === current);
-    const custom = !models.some((m) => m.id === form[p.modelVar]) && form[p.modelVar] !== "";
     const isDefault = form.IMAGE_PROVIDER === key;
     return (
       <div
@@ -210,15 +218,25 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
               ...models.map((m) => ({ value: m.id, label: `${m.id}${m.id === p.defaultModel ? "（默认）" : ""}` })),
               { value: "__custom", label: "其他模型…" },
             ]}
-            onChange={(v) => set(p.modelVar, v === "__custom" ? " " : v)}
+            onChange={(v) => {
+              if (v === "__custom") {
+                setCustomModel((m) => ({ ...m, [key]: true }));
+                if (models.some((m) => m.id === rawModel.trim())) {
+                  set(p.modelVar, "");
+                }
+              } else {
+                setCustomModel((m) => ({ ...m, [key]: false }));
+                set(p.modelVar, v);
+              }
+            }}
           />
         </Field>
         {custom ? (
           <Field label="模型名">
             <Input
-              value={form[p.modelVar].trim()}
-              placeholder="填写平台上的模型名"
-              onChange={(e) => set(p.modelVar, e.target.value || " ")}
+              value={rawModel}
+              placeholder="填写平台上的模型名（留空使用默认模型）"
+              onChange={(e) => set(p.modelVar, e.target.value)}
             />
           </Field>
         ) : null}
