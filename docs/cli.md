@@ -46,7 +46,7 @@ npm run make -- 002
 | `--output <路径>` | 成片保存位置，封面存在同一个文件夹（`<文件名>-cover.jpg`） | `out/<集数>.mp4` |
 | `--workers <数量>` | 出图时同时发出的请求数 | `2` |
 | `--refs` | 出图带参考图，同 images | 不带参考图 |
-| `--script`、`--voice`、`--rate`、`--images` | 同 storyboard，只在新写分镜时生效 | — |
+| `--script`、`--voice`、`--rate`、`--images`、`--fps` | 同 storyboard，只在新写分镜时生效 | — |
 
 已经有分镜时 make 直接沿用。分镜如果是草稿（没有提示词）或者没有画风，make 一开始就会停下，并提示怎么补。
 
@@ -59,7 +59,8 @@ npm run make -- 002
 | `--style` | 只按内容重新推荐画风，改 `imageStyle`（旧文件同样备份） | — |
 | `--voice <音色>` | 配音音色 | `zh-CN-YunxiNeural`（云希） |
 | `--rate <语速>` | 如 `+10%`；放慢时写成 `--rate=-10%` | `+5%` |
-| `--images <张数>` | 整集用这么多张图，拼成一幅长卷。开场和每章至少 1 张；想先试看效果，写 4 左右 | 约每 30 秒一张 |
+| `--images <张数>` | 整集用这么多张图，拼成一幅长卷。章节比图片多时相邻章节自动共用同一幅画；想先试看效果，写 4 左右 | 约每 30 秒一张 |
+| `--fps <帧率>` | 视频帧率（15–60），也可在 `.env` 里用 `VIDEO_FPS` 设为全局默认 | `24` |
 
 大模型依次做这几件事：
 
@@ -160,4 +161,4 @@ render、still 的集数要写在最前面，后面的参数原样交给 Remotio
 
 **换音色？** 新写分镜时加 `--voice`，已有分镜改 storyboard.json 的 `voice`。
 
-**独立显卡能加快导出吗？** 基本不能：分镜、配音、出图都在云端，只有导出在本机，主要靠 CPU。有 NVIDIA 显卡（驱动 525 以上）时，`npm run render -- 002 --hardware-acceleration=if-possible --video-bitrate=10M` 最多快四分之一左右；没有 NVIDIA 显卡不要加，会导出失败。
+**独立显卡能加快导出吗？** 基本不能：分镜、配音、出图都在云端，只有导出在本机，主要靠 CPU。有 NVIDIA 显卡（驱动 525 以上）时，可在命令行加 `--hardware-acceleration=if-possible --video-bitrate=10M`，或在 `.env` 中配置 `RENDER_EXTRA_ARGS=--hardware-acceleration=if-possible --video-bitrate=10M`（以及 `RENDER_CONCURRENCY`、`RENDER_X264_PRESET`、`RENDER_CRF`）；没有 NVIDIA 显卡不要开硬件加速，会导出失败。

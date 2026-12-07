@@ -59,6 +59,7 @@ NARRATION_CACHE = ROOT / ".cache" / "narration"  # 每集的 narration.wav 是�
 REGISTRY = ROOT / "src" / "episodes.json"
 
 SAMPLE_RATE = 24000
+DEFAULT_FPS = 24  # 缓慢移动的插画 + 字幕，24fps 观感与 30fps 几乎无差别，渲染帧数和耗时直接少 20%
 CLIP_CACHE_VERSION = 1  # 改了 trim_silence 的裁剪规则就加一，让缓存里每句配音的时长重新计算
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 SIZE = (1920, 1080)  # 成片固定横屏 16:9
@@ -559,6 +560,29 @@ def chapter_scene(n: int, unit: dict, texts: list[str]) -> dict:
     return {"id": f"C{n}", "type": "chapter", "kicker": unit["kicker"], "title": unit["title"], "lines": texts}
 
 
+def default_fps() -> int:
+    """新写分镜时的默认帧率：优先读环境变量或 .env 的 VIDEO_FPS（15–60），没设则用 DEFAULT_FPS（24）。"""
+    raw = (os.environ.get("VIDEO_FPS") or "").strip() or read_env(ROOT).get("VIDEO_FPS", "")
+    if raw:
+        try:
+            v = int(raw)
+            if 15 <= v <= 60:
+                return v
+        except ValueError:
+            pass
+    return DEFAULT_FPS
+
+
+def is_own_image(sc: dict) -> bool:
+    """需要单独出图的画面分镜（非章节卡，且不是复用前面画面的分镜）。"""
+    return isinstance(sc, dict) and sc.get("type") != "chapter" and not sc.get("imageFrom")
+
+
+def image_source_id(sc: dict) -> str:
+    """分镜对应的图片文件编号：复用前面画面时返回主画面编号，否则返回自身编号。"""
+    return str(sc.get("imageFrom") or sc["id"])
+
+
 def auto_image_count(sections: list[list[float]]) -> int:
     """不指定张数时整集用几张图：大约每 SEGMENT_SECONDS 秒一张，开场和每一章至少 1 张，每张至少一句。"""
     want = round(sum(sum(s) for s in sections) / SEGMENT_SECONDS)
@@ -567,12 +591,12 @@ def auto_image_count(sections: list[list[float]]) -> int:
 
 def new_storyboard(md_path: Path, voice: str, rate: str, scenes: list[dict],
                    pronunciation: dict[str, str] | None = None, cast: dict[str, str] | None = None,
-                   style: str | None = None) -> dict:
+                   style: str | None = None, fps: int | None = None) -> dict:
     title, subtitle = titles_from_filename(md_path)
     return {
         "title": title,
         "subtitle": subtitle,
-        "fps": 30,
+        "fps": fps or default_fps(),
         "voice": voice,
         "rate": rate,
         "pauses": dict(DEFAULT_PAUSES),
@@ -602,16 +626,33 @@ def even_groups(durations: list[float], count: int) -> list[tuple[int, int]]:
 
 def check_image_count(total: int, sizes: list[int]) -> None:
     """检查 --images 是否可行。sizes 是按章节切段后各段（开场、各章节）的句子数，不含没有句子的段。"""
-    if total < len(sizes):
-        die(f"这篇文案按章节分成 {len(sizes)} 段，每段至少要 1 张图，--images 不能小于 {len(sizes)}")
+    if total < 1:
+        die("--images 至少要 1 张图")
     if total > sum(sizes):
         die(f"文案一共只有 {sum(sizes)} 句，每张图至少对应一句，--images 不能大于 {sum(sizes)}")
 
 
+def merge_sections(sections: list[list[float]], total: int) -> list[list[int]]:
+    """当指定的图片张数少于章节段数时，把相邻的段落合并成正好 total 组（每次合后总时长最短的那一对），
+    返回每组包含的原始段落下标列表。同组段落共用同一张画，章节卡仍正常保留。"""
+    check_image_count(total, [len(s) for s in sections])
+    groups = [[i] for i in range(len(sections))]
+    durations = [sum(s) for s in sections]
+    while len(groups) > total:
+        i = min(range(len(groups) - 1), key=lambda k: durations[k] + durations[k + 1])
+        groups[i] = groups[i] + groups[i + 1]
+        durations[i] += durations[i + 1]
+        del groups[i + 1]
+        del durations[i + 1]
+    return groups
+
+
 def allocate_images(total: int, sections: list[list[float]]) -> list[int]:
-    """整集只用 total 张图时，每段分几张。sections 是各段每句的配音时长。
+    """整集用 total 张图且 total >= 段数时，每段分几张。sections 是各段每句的配音时长。
     每段至少 1 张、最多每句 1 张；多出来的优先给「每张图停留最久」的段，让整集每张图的停留时长尽量接近。"""
     check_image_count(total, [len(s) for s in sections])
+    if total < len(sections):
+        die(f"内部错误：allocate_images 仅用于张数（{total}）不少于段数（{len(sections)}）的情况")
     counts = [1] * len(sections)
     seconds = [sum(s) for s in sections]
     for _ in range(total - len(sections)):
@@ -620,7 +661,8 @@ def allocate_images(total: int, sections: list[list[float]]) -> list[int]:
     return counts
 
 
-def make_draft(episode: str, md_path: Path, voice: str, rate: str, image_count: int | None = None) -> dict:
+def make_draft(episode: str, md_path: Path, voice: str, rate: str, image_count: int | None = None,
+               fps: int | None = None) -> dict:
     pieces = script_pieces(md_path)
     texts = [t for _, ts in pieces for t in ts]
     synth_all(texts, voice, rate)
@@ -633,21 +675,45 @@ def make_draft(episode: str, md_path: Path, voice: str, rate: str, image_count: 
             sections.append(((u, texts), []))
         else:
             sections[-1][1].extend((t, line_duration(t, voice, rate)) for t in texts)
-    spans = [[d for _, d in lines] for _, lines in sections if lines]
-    counts = iter(allocate_images(image_count or auto_image_count(spans), spans))
+    non_empty = [idx for idx, (_, lines) in enumerate(sections) if lines]
+    spans = [[d for _, d in sections[idx][1]] for idx in non_empty]
+    total = image_count or auto_image_count(spans)
 
     scenes: list[dict] = []
     n_img = n_ch = 0
-    for chapter, lines in sections:
-        if chapter:
-            n_ch += 1
-            scenes.append(chapter_scene(n_ch, *chapter))
-        if not lines:
-            continue
-        for a, b in even_groups([d for _, d in lines], next(counts)):
+    if total < len(spans):
+        # 章节数多于图片张数：相邻段落共享一张画，保留所有章节卡
+        merged = merge_sections(spans, total)
+        owner_of: dict[int, tuple[str, int]] = {}
+        for group in merged:
             n_img += 1
-            scenes.append({"id": f"S{n_img:02d}", "visual": "", "prompt": "", "lines": [t for t, _ in lines[a - 1:b]]})
-    return new_storyboard(md_path, voice, rate, scenes)
+            base_id = f"S{n_img:02d}"
+            for pos, gi in enumerate(group):
+                owner_of[non_empty[gi]] = (base_id, pos)
+        for idx, (chapter, lines) in enumerate(sections):
+            if chapter:
+                n_ch += 1
+                scenes.append(chapter_scene(n_ch, *chapter))
+            if not lines:
+                continue
+            base_id, pos = owner_of[idx]
+            if pos == 0:
+                scenes.append({"id": base_id, "visual": "", "prompt": "", "lines": [t for t, _ in lines]})
+            else:
+                scenes.append({"id": f"{base_id}-{pos + 1}", "imageFrom": base_id, "visual": "",
+                               "lines": [t for t, _ in lines]})
+    else:
+        counts = iter(allocate_images(total, spans))
+        for chapter, lines in sections:
+            if chapter:
+                n_ch += 1
+                scenes.append(chapter_scene(n_ch, *chapter))
+            if not lines:
+                continue
+            for a, b in even_groups([d for _, d in lines], next(counts)):
+                n_img += 1
+                scenes.append({"id": f"S{n_img:02d}", "visual": "", "prompt": "", "lines": [t for t, _ in lines[a - 1:b]]})
+    return new_storyboard(md_path, voice, rate, scenes, fps=fps)
 
 
 # ---------------------------------------------------------------- 构建
@@ -733,6 +799,7 @@ def validate(sb: dict) -> None:
     if not isinstance(scenes, list) or not scenes:
         die("storyboard.json 里没有 scenes")
     seen: set[str] = set()
+    own_images: set[str] = set()
     for sc in scenes:
         sid = sc.get("id")
         if not sid or sid in seen:
@@ -740,6 +807,14 @@ def validate(sb: dict) -> None:
         seen.add(sid)
         if not isinstance(sc.get("lines", []), list):
             die(f"{sid} 的 lines 必须是数组")
+        ref = sc.get("imageFrom")
+        if ref is not None:
+            if sc.get("type") == "chapter":
+                die(f"章节卡 {sid} 不能设置 imageFrom")
+            if not isinstance(ref, str) or ref not in own_images:
+                die(f"{sid} 的 imageFrom 必须指向前面已有独立画面的分镜编号（实际为 {ref!r}）")
+        elif sc.get("type") != "chapter":
+            own_images.add(sid)
     cast = sb.get("cast") or {}
     if not isinstance(cast, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, str)
                                              for k, v in cast.items()):
@@ -901,7 +976,8 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
         if sb_path.exists():
             shutil.copyfile(sb_path, ep_dir / "storyboard.bak.json")
             print("旧分镜已备份为 storyboard.bak.json")
-        draft = make_draft(episode, md_path, args.voice, args.rate, getattr(args, "images", None))
+        draft = make_draft(episode, md_path, args.voice, args.rate, getattr(args, "images", None),
+                           fps=getattr(args, "fps", None))
         write_json(sb_path, draft)
         print(f"已根据 {md_path.name} 生成分镜草稿：{rel(sb_path)}"
               "（画风 imageStyle 和每个分镜的 visual、prompt 待填写，可用 npm run storyboard 让 AI 来写）")
@@ -968,12 +1044,15 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
         else:
             if not sc.get("lines"):
                 silence(float(sc.get("hold", 2.0)))
-            scenes_out.append({
+            entry = {
                 "id": sc["id"], "type": "image", "start": round(start, 3),
-                "image": find_image(ep_dir, episode, sc["id"]),
+                "image": find_image(ep_dir, episode, image_source_id(sc)),
                 "visual": sc.get("visual", ""),
                 "chapter": chapter_label,
-            })
+            }
+            if sc.get("imageFrom"):
+                entry["imageFrom"] = sc["imageFrom"]
+            scenes_out.append(entry)
     silence(pauses["end"])
     total = now()
     for i, s in enumerate(scenes_out):
@@ -1041,7 +1120,12 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
     # ---- 出图提示词 + 图片检查
     durations = {s["id"]: s["end"] - s["start"] for s in scenes_out}
     by_id = {sc["id"]: sc for sc in sb["scenes"]}
-    image_scenes = [sc for sc in sb["scenes"] if sc.get("type") != "chapter"]
+    image_scenes = [sc for sc in sb["scenes"] if is_own_image(sc)]
+    # 每个主画面汇总（含复用它画面的后续分镜）的总时长与台词
+    reused_by: dict[str, list[dict]] = {}
+    for sc in sb["scenes"]:
+        if sc.get("imageFrom"):
+            reused_by.setdefault(sc["imageFrom"], []).append(sc)
     need = image_scenes
     have = [sc for sc in need if find_image(ep_dir, episode, sc["id"])]
     warnings: list[str] = []
@@ -1086,12 +1170,14 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
             md += [f"### {name} · {f'定妆图 {CAST_DIR}/{sheet.name}' if sheet else '还没有定妆图'}", "",
                    "```text", cast_sheet_prompt(name, look, style), "```", ""]
     for sc in image_scenes:
-        dur = durations.get(sc["id"], 0)
-        lines_text = "".join(sc.get("lines", []))
+        followers = reused_by.get(sc["id"], [])
+        dur = durations.get(sc["id"], 0) + sum(durations.get(f["id"], 0) for f in followers)
+        lines_text = "".join(sc.get("lines", [])) + "".join("".join(f.get("lines", [])) for f in followers)
         status = "已有图片" if find_image(ep_dir, episode, sc["id"]) else "待出图"
         names = [n for n in dict.fromkeys(sc.get("cast", [])) if n in cast]
+        extra_note = f"（含复用：{'、'.join(f['id'] for f in followers)}）" if followers else ""
         md += [
-            f"## {sc['id']} · {dur:.1f} 秒 · {sc.get('visual') or '（画面待定）'} · {status}",
+            f"## {sc['id']} · {dur:.1f} 秒 · {sc.get('visual') or '（画面待定）'} · {status}{extra_note}",
             "",
             f"> 台词：{lines_text}",
             "",
@@ -1117,7 +1203,10 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
                 print(f"  {s['id']:<4} {d:5.1f}s  [章节] {s['kicker']} {s['title']}")
                 continue
             sc = by_id[s["id"]]
-            tag = "代图" if s["id"] in filled else ("有图" if s["image"] else "缺图")
+            if sc.get("imageFrom"):
+                tag = f"同{sc['imageFrom']}"
+            else:
+                tag = "代图" if s["id"] in filled else ("有图" if s["image"] else "缺图")
             print(f"  {s['id']:<4} {d:5.1f}s  [{tag}] {(sc.get('visual') or ''.join(sc.get('lines', []))[:18])}")
     for w in warnings:
         print(f"注意：{w}")
@@ -1160,9 +1249,12 @@ def main() -> None:
     parser.add_argument("--voice", default="zh-CN-YunxiNeural", help="生成新草稿时使用的音色")
     parser.add_argument("--rate", default="+5%", help="生成新草稿时使用的语速，如 +5%% 或 -10%%")
     parser.add_argument("--images", type=int, help="生成新草稿时，整集只用这么多张图（不加就约每 30 秒一张）")
+    parser.add_argument("--fps", type=int, help=f"生成新草稿时使用的帧率（15–60，默认 {DEFAULT_FPS}，也可在 .env 用 VIDEO_FPS 设置）")
     parser.add_argument("--fill-missing", action="store_true",
                         help="没有图片的分镜暂用相邻画面的图片（导出前用，和 npm run make 导出时一样）")
     args = parser.parse_args()
+    if args.fps is not None and not 15 <= args.fps <= 60:
+        die("--fps 必须在 15 到 60 之间")
     if not re.fullmatch(r"[A-Za-z0-9-]+", args.episode):
         die("集数编号只能包含字母、数字和 -（例如 001）")
     build(args.episode, args, fill_missing=args.fill_missing)

@@ -21,6 +21,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -31,6 +32,7 @@ from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_episode as be  # noqa: E402
+from envfile import env, load_env  # noqa: E402
 
 if TYPE_CHECKING:
     from typing import Self
@@ -162,14 +164,12 @@ class Bundle:
                   flush=True)
 
     def render(self, output: Path, extra: list[str] | tuple[str, ...] = ()) -> bool:
-        """导出视频，Remotion 的进度直接打印出来。"""
+        """导出视频，Remotion 的进度直接打印出来。命令行未显式指定的项会读取 .env 里的 RENDER_* 默认配置。"""
+        load_env(be.ROOT)
         output.parent.mkdir(parents=True, exist_ok=True)
-        extra = list(extra)
-        codec = flag_value(extra, "codec") or "h264"
-        if codec in ("h264", "h265") and not any(flag_value(extra, f) for f in ("crf", "video-bitrate")):
-            extra.append(f"--crf={DEFAULT_CRF}")
+        merged = resolve_render_flags(list(extra))
         result = subprocess.run([self.node, str(REMOTION_CLI), "render", str(self.dir), f"ep{self.episode}",
-                                 str(output), *extra], cwd=be.ROOT, check=False)
+                                 str(output), *merged], cwd=be.ROOT, check=False)
         return result.returncode == 0 and output.exists()
 
     def still(self, composition: str, output: Path, extra: list[str] | tuple[str, ...] = (),
@@ -193,6 +193,16 @@ class Bundle:
         return self.still(f"ep{self.episode}-cover", output, quality, quiet=True)
 
 
+def flag_name(arg: str) -> str | None:
+    if not arg.startswith("--") or arg == "--":
+        return None
+    return arg[2:].split("=", 1)[0]
+
+
+def has_flag(args: list[str], name: str) -> bool:
+    return any(flag_name(a) == name for a in args)
+
+
 def flag_value(args: list[str], name: str) -> str | None:
     for i, a in enumerate(args):
         if a == f"--{name}" and i + 1 < len(args):
@@ -200,6 +210,40 @@ def flag_value(args: list[str], name: str) -> str | None:
         if a.startswith(f"--{name}="):
             return a.split("=", 1)[1]
     return None
+
+
+def resolve_render_flags(cli_extra: list[str]) -> list[str]:
+    """合并命令行参数与 .env 里的 RENDER_* 默认参数（命令行参数始终优先）。"""
+    merged = list(cli_extra)
+    raw_extra = env("RENDER_EXTRA_ARGS")
+    if raw_extra:
+        try:
+            tokens = shlex.split(raw_extra)
+        except ValueError as err:
+            be.die(f".env 里的 RENDER_EXTRA_ARGS 格式有误：{err}")
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            name = flag_name(tok)
+            if name and "=" not in tok and i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
+                if not has_flag(cli_extra, name):
+                    merged.extend((tok, tokens[i + 1]))
+                i += 2
+            else:
+                if not (name and has_flag(cli_extra, name)):
+                    merged.append(tok)
+                i += 1
+    concurrency = env("RENDER_CONCURRENCY")
+    if concurrency and not has_flag(merged, "concurrency"):
+        merged.append(f"--concurrency={concurrency}")
+    codec = flag_value(merged, "codec") or "h264"
+    preset = env("RENDER_X264_PRESET")
+    if codec == "h264" and preset and not has_flag(merged, "x264-preset"):
+        merged.append(f"--x264-preset={preset}")
+    if codec in ("h264", "h265") and not any(has_flag(merged, f) for f in ("crf", "video-bitrate")):
+        crf = env("RENDER_CRF") or DEFAULT_CRF
+        merged.append(f"--crf={crf}")
+    return merged
 
 
 def parse_target(target: str, still: bool) -> tuple[str, str]:
@@ -252,7 +296,10 @@ def main() -> None:
         output = be.OUT_DIR / f"{episode}.{CODEC_EXTS.get(flag_value(rest, 'codec') or 'h264', 'mp4')}"
     cover_path = output.with_name(f"{output.stem}-cover.jpg") if cover else None
     with Bundle(episode, node) as bundle:
-        print(f"正在导出 {be.rel(output)}…", flush=True)
+        dur = float(bundle.timeline.get("duration") or 0)
+        fps_val = int(bundle.timeline.get("fps") or 30)
+        total_frames = max(1, int(round(dur * fps_val)))
+        print(f"正在导出 {be.rel(output)}（约 {dur / 60:.1f} 分钟，{fps_val} fps，共 {total_frames} 帧）…", flush=True)
         if not bundle.render(output, rest):
             be.die("导出视频失败，请查看上面的报错信息")
         if cover_path and not bundle.cover(cover_path):

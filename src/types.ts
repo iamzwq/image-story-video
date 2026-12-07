@@ -5,6 +5,8 @@ export type ImageScene = {
   end: number;
   /** public/ 下的相对路径；还没出图时为 null，长卷上这一段留空 */
   image: string | null;
+  /** 章节数多于图片张数时，指向复用的主画面 id（长卷上共享同一幅画，不重复拼接） */
+  imageFrom?: string;
   visual: string;
   chapter: string | null;
 };

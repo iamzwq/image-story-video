@@ -389,7 +389,7 @@ def load_storyboard(ep: str) -> tuple[dict | None, str]:
 
 
 def image_scenes(sb: dict) -> list[dict]:
-    return [sc for sc in sb["scenes"] if isinstance(sc, dict) and sc.get("id") and sc.get("type") != "chapter"]
+    return [sc for sc in sb["scenes"] if isinstance(sc, dict) and sc.get("id") and be.is_own_image(sc)]
 
 
 def public_url(rel: str) -> str:
@@ -579,6 +579,9 @@ def validate_storyboard(sb) -> None:
             isinstance(sc, dict) for sc in sb["scenes"]):
         raise HttpError(400, "分镜的格式不对")
     call_quietly(be.validate, sb)
+    if "fps" in sb:
+        if isinstance(sb["fps"], bool) or not isinstance(sb["fps"], int) or not 15 <= sb["fps"] <= 60:
+            raise HttpError(400, "帧率（fps）必须是 15 到 60 之间的整数")
     for key in ("title", "subtitle", "imageStyle", "negativePrompt", "voice", "rate"):
         if key in sb and not isinstance(sb[key], str):
             raise HttpError(400, f"{key} 必须是文字")

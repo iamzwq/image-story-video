@@ -4,6 +4,7 @@ import type { Timeline } from "../../src/types";
 export type Scene = {
   id: string;
   type?: "chapter";
+  imageFrom?: string;
   kicker?: string;
   title?: string;
   hold?: number;
@@ -17,6 +18,7 @@ export type Scene = {
 export type Storyboard = {
   title?: string;
   subtitle?: string;
+  fps?: number;
   voice?: string;
   rate?: string;
   pronunciation?: Record<string, string>;

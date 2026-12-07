@@ -82,6 +82,22 @@ export const StoryboardSettings: React.FC<{
             />
             <Hint>改了音色或语速，保存后会重新配音（免费，句子多时要一两分钟）。</Hint>
           </div>
+          <div className="flex flex-col gap-1.5">
+            <span className={sectionLabel}>视频帧率</span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Segmented
+                label="视频帧率"
+                value={String(sb.fps ?? 30)}
+                disabled={locked}
+                options={[
+                  { value: "24", label: "24 fps（长视频推荐，导出快 20%）" },
+                  { value: "30", label: "30 fps" },
+                ]}
+                onChange={(v) => onUpdate((s) => ({ ...s, fps: Number(v) }))}
+              />
+            </div>
+            <Hint>缓慢移动的插画 24 fps 与 30 fps 肉眼几乎无差别，10–20 分钟长视频可显著缩短导出时间。</Hint>
+          </div>
           <CastEditor
             cast={cast}
             images={castImages}
@@ -265,8 +281,12 @@ export const SceneList: React.FC<{
   const [expanded, setExpanded] = useState(false);
   const sectionRef = useRef<HTMLElement>(null);
   const castNames = Object.keys(sb.cast ?? NO_ENTRIES);
-  const isMissing = (sc: Scene) => sc.type !== "chapter" && !detail.sceneImages[sc.id];
+  const isOwn = (sc: Scene) => sc.type !== "chapter" && !sc.imageFrom;
+  const isMissing = (sc: Scene) => isOwn(sc) && !detail.sceneImages[sc.id];
   const isChanged = (sc: Scene) => {
+    if (!isOwn(sc)) {
+      return false;
+    }
     const img = detail.sceneImages[sc.id];
     return Boolean(img && img.prompt !== null && img.prompt !== (sc.prompt ?? ""));
   };
@@ -275,7 +295,7 @@ export const SceneList: React.FC<{
   const shown = sb.scenes.filter((sc) =>
     filter === "missing" ? isMissing(sc) : filter === "changed" ? isChanged(sc) : true,
   );
-  const imageCount = sb.scenes.filter((sc) => sc.type !== "chapter").length;
+  const imageCount = sb.scenes.filter(isOwn).length;
   const shownCount = shown.filter((sc) => sc.type !== "chapter").length;
   const foldable = shownCount > PREVIEW_SCENES;
   const visible = foldable && !expanded ? shown.slice(0, cutAfter(shown, PREVIEW_SCENES)) : shown;
@@ -323,7 +343,7 @@ export const SceneList: React.FC<{
           <SceneCard
             key={sc.id}
             scene={sc}
-            image={detail.sceneImages[sc.id]}
+            image={detail.sceneImages[sc.imageFrom ?? sc.id]}
             duration={detail.durations[sc.id]}
             changed={isChanged(sc)}
             castNames={castNames}
@@ -404,16 +424,18 @@ const SceneCard: React.FC<{
               {editing ? <ChevronUp strokeWidth={3} /> : <Pencil />}
               {editing ? "收起" : "编辑"}
             </Button>
-            <Button
-              size="sm"
-              variant={image ? "default" : "primary"}
-              disabled={jobsBlocked || !(scene.prompt ?? "").trim()}
-              title={jobsBlocked ? "有未保存的修改或任务在运行" : undefined}
-              onClick={onRedraw}
-            >
-              {image ? <RefreshCw /> : <ImagePlus />}
-              {image ? "重画" : "出图"}
-            </Button>
+            {!scene.imageFrom ? (
+              <Button
+                size="sm"
+                variant={image ? "default" : "primary"}
+                disabled={jobsBlocked || !(scene.prompt ?? "").trim()}
+                title={jobsBlocked ? "有未保存的修改或任务在运行" : undefined}
+                onClick={onRedraw}
+              >
+                {image ? <RefreshCw /> : <ImagePlus />}
+                {image ? "重画" : "出图"}
+              </Button>
+            ) : null}
           </div>
         </div>
         {editing ? (
@@ -423,10 +445,15 @@ const SceneCard: React.FC<{
             <p className="text-reading">
               {scene.lines.join("") || <span className="text-muted">（没有台词，停留 {scene.hold ?? 2} 秒）</span>}
             </p>
-            <p className="text-label text-muted">
-              {scene.prompt || <span className="font-semibold text-warn-ink">还没有出图提示词</span>}
-            </p>
+            {scene.imageFrom ? (
+              <p className="text-label text-muted">沿用 {scene.imageFrom} 的画面（长卷上共用同一幅画，不重复出图）</p>
+            ) : (
+              <p className="text-label text-muted">
+                {scene.prompt || <span className="font-semibold text-warn-ink">还没有出图提示词</span>}
+              </p>
+            )}
             <div className="flex flex-wrap gap-1.5">
+              {scene.imageFrom ? <Chip>共用 {scene.imageFrom}</Chip> : null}
               {(scene.cast ?? []).map((n) => (
                 <Chip key={n}>
                   <User />
@@ -488,47 +515,53 @@ const SceneEditor: React.FC<{
           }}
         />
       </Field>
-      <Field
-        label="出图提示词"
-        hint="只写画面内容：主体、动作、场景、光线，用平视略俯的全景。画风和长卷的构图要求会自动加上；画面里不要出现文字。"
-      >
-        <Textarea
-          rows={4}
-          value={scene.prompt ?? ""}
-          disabled={locked}
-          onChange={(e) => onChange({ prompt: e.target.value })}
-        />
-      </Field>
-      {castNames.length ? (
-        <div className="flex flex-col gap-1.5">
-          <span className={sectionLabel}>画面里的角色</span>
-          <div className="flex flex-wrap gap-1.5">
-            {castNames.map((n) => {
-              const on = cast.includes(n);
-              return (
-                <button
-                  key={n}
-                  type="button"
-                  aria-pressed={on}
-                  className={cn(
-                    "inline-flex cursor-pointer items-center gap-1 rounded-full border-2 border-ink px-2.5 text-xs leading-5 font-semibold disabled:cursor-not-allowed disabled:opacity-55",
-                    on ? "bg-main shadow-brutal-sm" : "bg-white hover:bg-main-soft",
-                  )}
-                  disabled={locked}
-                  onClick={() => {
-                    const next = on ? cast.filter((x) => x !== n) : [...cast, n];
-                    onChange({ cast: next.length ? next : undefined });
-                  }}
-                >
-                  {on ? <Check className="size-3" strokeWidth={3.5} /> : <Plus className="size-3" strokeWidth={3} />}
-                  {n}
-                </button>
-              );
-            })}
-          </div>
-          <Hint>提示词里直接写角色名，不用再写长相：出图时会按角色表补上外貌，带参考图时还会参考他的定妆图。</Hint>
-        </div>
-      ) : null}
+      {!scene.imageFrom ? (
+        <>
+          <Field
+            label="出图提示词"
+            hint="只写画面内容：主体、动作、场景、光线，用平视略俯的全景。画风和长卷的构图要求会自动加上；画面里不要出现文字。"
+          >
+            <Textarea
+              rows={4}
+              value={scene.prompt ?? ""}
+              disabled={locked}
+              onChange={(e) => onChange({ prompt: e.target.value })}
+            />
+          </Field>
+          {castNames.length ? (
+            <div className="flex flex-col gap-1.5">
+              <span className={sectionLabel}>画面里的角色</span>
+              <div className="flex flex-wrap gap-1.5">
+                {castNames.map((n) => {
+                  const on = cast.includes(n);
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      aria-pressed={on}
+                      className={cn(
+                        "inline-flex cursor-pointer items-center gap-1 rounded-full border-2 border-ink px-2.5 text-xs leading-5 font-semibold disabled:cursor-not-allowed disabled:opacity-55",
+                        on ? "bg-main shadow-brutal-sm" : "bg-white hover:bg-main-soft",
+                      )}
+                      disabled={locked}
+                      onClick={() => {
+                        const next = on ? cast.filter((x) => x !== n) : [...cast, n];
+                        onChange({ cast: next.length ? next : undefined });
+                      }}
+                    >
+                      {on ? <Check className="size-3" strokeWidth={3.5} /> : <Plus className="size-3" strokeWidth={3} />}
+                      {n}
+                    </button>
+                  );
+                })}
+              </div>
+              <Hint>提示词里直接写角色名，不用再写长相：出图时会按角色表补上外貌，带参考图时还会参考他的定妆图。</Hint>
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <Hint>这一段沿用 {scene.imageFrom} 的画面；想改提示词或重画图片，请编辑 {scene.imageFrom}。</Hint>
+      )}
     </div>
   );
 };

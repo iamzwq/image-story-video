@@ -46,14 +46,14 @@ def image_args(args: argparse.Namespace) -> argparse.Namespace:
 
 
 def build_args(args: argparse.Namespace) -> argparse.Namespace:
-    return argparse.Namespace(script=args.script, redraft=False, voice=args.voice, rate=args.rate)
+    return argparse.Namespace(script=args.script, redraft=False, voice=args.voice, rate=args.rate, fps=args.fps)
 
 
 def missing_images(episode: str) -> list[dict]:
     ep_dir = be.EPISODES_DIR / episode
     sb = be.load_storyboard(ep_dir / "storyboard.json")
     be.validate(sb)
-    return [sc for sc in sb["scenes"] if sc.get("type") != "chapter"
+    return [sc for sc in sb["scenes"] if be.is_own_image(sc)
             and not be.find_image(ep_dir, episode, sc["id"])]
 
 
@@ -101,9 +101,12 @@ def main() -> None:
     parser.add_argument("--voice", default="zh-CN-YunxiNeural", help="新写分镜时使用的配音音色")
     parser.add_argument("--rate", default="+5%", help="新写分镜时使用的语速，如 +5%% 或 -10%%")
     parser.add_argument("--images", type=int, help="新写分镜时，整集用这么多张图（不加就约每 30 秒一张）")
+    parser.add_argument("--fps", type=int, help=f"新写分镜时使用的帧率（15–60，默认 {be.DEFAULT_FPS}，也可在 .env 用 VIDEO_FPS 设置）")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9-]+", args.episode):
         be.die("集数编号只能包含字母、数字和 -（例如 002）")
+    if args.fps is not None and not 15 <= args.fps <= 60:
+        be.die("--fps 必须在 15 到 60 之间")
 
     load_env(be.ROOT)
     started = time.time()
@@ -135,11 +138,11 @@ def main() -> None:
     stage(1, "写分镜")
     stale_images = 0
     if need_storyboard:
-        stale_images = gs.create_storyboard(episode, md_path, args.voice, args.rate, args.images)
+        stale_images = gs.create_storyboard(episode, md_path, args.voice, args.rate, args.images, fps=args.fps)
         check_style(episode, missing_images(episode))
     else:
         redo = f"npm run storyboard -- {episode} --force" + (f" --images {args.images}" if args.images is not None else "")
-        only_new = ["--images"] if args.images is not None else []
+        only_new = [flag for flag, val in (("--images", args.images), ("--fps", args.fps)) if val is not None]
         print(f"已有分镜 {be.rel(sb_path)}，跳过{'（' + '、'.join(only_new) + ' 只在新写分镜时生效）' if only_new else ''}。"
               f"想让大模型重写，先运行 {redo}")
 
@@ -162,7 +165,10 @@ def main() -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     cover = output.with_name(f"{output.stem}-cover.jpg")
     with rd.Bundle(episode, node) as bundle:  # 视频和封面共用一份打包
-        print(f"正在导出 {be.rel(output)}（7 分钟的视频大约需要 5 分钟）…", flush=True)
+        dur = float(bundle.timeline.get("duration") or 0)
+        fps_val = int(bundle.timeline.get("fps") or 30)
+        total_frames = max(1, int(round(dur * fps_val)))
+        print(f"正在导出 {be.rel(output)}（约 {dur / 60:.1f} 分钟，{fps_val} fps，共 {total_frames} 帧）…", flush=True)
         if not bundle.render(output):
             be.die("导出视频失败，请查看上面的报错信息")
         if not bundle.cover(cover):

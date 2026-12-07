@@ -361,13 +361,13 @@ img{{width:300px;border-radius:6px;display:block}} td.empty{{color:#666;text-ali
 
 
 def select_scenes(sb: dict, ep_dir: Path, episode: str, args: argparse.Namespace) -> list[dict]:
-    image_scenes = [sc for sc in sb["scenes"] if sc.get("type") != "chapter"]
+    image_scenes = [sc for sc in sb["scenes"] if be.is_own_image(sc)]
     by_id = {sc["id"]: sc for sc in image_scenes}
     if args.only:
         ids = [x.strip() for x in re.split(r"[,，\s]+", args.only) if x.strip()]
         unknown = [x for x in ids if x not in by_id]
         if unknown:
-            be.die(f"找不到这些分镜：{', '.join(unknown)}")
+            be.die(f"找不到这些需要独立出图的分镜：{', '.join(unknown)}")
         chosen = [by_id[x] for x in ids]
     else:
         chosen = image_scenes
@@ -425,11 +425,11 @@ class SheetPlan:
 
 
 def sheet_eligible(sb: dict) -> set[str]:
-    """全集出场 2 个及以上画面的角色才值得新画定妆图。"""
+    """全集出场 2 个及以上独立画面的角色才值得新画定妆图。"""
     counts = Counter(
         n
         for sc in sb.get("scenes", [])
-        if sc.get("type") != "chapter"
+        if be.is_own_image(sc)
         for n in dict.fromkeys(sc.get("cast") or [])
     )
     return {n for n, c in counts.items() if c >= 2}
