@@ -644,7 +644,7 @@ def run(args: argparse.Namespace) -> dict:
         be.die(f"还没有 {be.rel(sb_path)}：请先运行 npm run storyboard -- {args.episode} 或 npm run voice -- {args.episode}")
     sb = be.load_storyboard(sb_path)
     be.validate(sb)
-    result: dict = {"done": 0, "failed": [], "fixed": [], "cost": 0.0, "spent": 0.0, "sheets": 0}
+    result: dict = {"done": 0, "failed": [], "fixed": [], "spent": 0.0, "sheets": 0}
     cast = sb.get("cast") or {}
     style = sb.get("imageStyle") or ""
     use_refs = getattr(args, "refs", False)
@@ -693,7 +693,6 @@ def run(args: argparse.Namespace) -> dict:
         return result
     if cost:
         print(f"预计共约 {cost:.2f} 元（参考价，以平台账单为准；审核未通过或失败的不收费）")
-    result["cost"] = cost
     if args.max_cost is not None and cost > args.max_cost:
         be.die(f"预计费用约 {cost:.2f} 元，超过了上限 {args.max_cost:g} 元，已停止，没有产生费用。"
                f"确认没问题的话，用 --max-cost 调高上限后重新运行")
@@ -755,16 +754,13 @@ def run(args: argparse.Namespace) -> dict:
             print("  如果报错和参考图有关，可以去掉 --refs，改成只用文字描述人物")
     if done and getattr(args, "rebuild", True):
         print("正在更新时间线…")
-        be.build(args.episode, argparse.Namespace(script=None, redraft=False, voice=sb.get("voice", "zh-CN-YunxiNeural"),
-                                                  rate=sb.get("rate", "+0%")), verbose=False)
+        be.build(args.episode, verbose=False)
         print("下一步：npm run dev 预览（刷新浏览器即可看到新图片）")
     return result
 
 
 def main() -> None:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
-        sys.stderr.reconfigure(errors="replace")
+    be.fix_stdio()
     parser = argparse.ArgumentParser(description="按 storyboard.json 调用生图 API 批量出图")
     parser.add_argument("episode", help="集数编号，例如 001")
     parser.add_argument("--provider", help="生图平台：bailian（阿里云百炼）或 ark（火山方舟），默认读 .env 的 IMAGE_PROVIDER")
@@ -783,8 +779,7 @@ def main() -> None:
                         help="带参考图：先给角色画定妆图，再作为参考图一起传给生图接口，人物前后更一致；"
                              "Seedream 5.5 每张参考图另收 0.05 元")
     args = parser.parse_args()
-    if not re.fullmatch(r"[A-Za-z0-9-]+", args.episode):
-        be.die("集数编号只能包含字母、数字和 -（例如 001）")
+    be.check_episode_id(args.episode)
     result = run(args)
     sys.exit(1 if result["failed"] else 0)
 

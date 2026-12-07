@@ -61,6 +61,7 @@ REGISTRY = ROOT / "src" / "episodes.json"
 SAMPLE_RATE = 24000
 DEFAULT_FPS = 24  # 缓慢移动的插画 + 字幕，24fps 观感与 30fps 几乎无差别，渲染帧数和耗时直接少 20%
 CLIP_CACHE_VERSION = 1  # 改了 trim_silence 的裁剪规则就加一，让缓存里每句配音的时长重新计算
+EPISODE_RE = re.compile(r"[A-Za-z0-9-]+")
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 SIZE = (1920, 1080)  # 成片固定横屏 16:9
 ASPECT_HINT = "横版16:9构图"
@@ -737,6 +738,25 @@ def die(msg: str) -> None:
     sys.exit(1)
 
 
+def fix_stdio() -> None:
+    """Windows 控制台编码容错：遇到无法显示的字符用替代符而不是直接崩溃。"""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
+
+def check_episode_id(episode: str) -> str:
+    if not EPISODE_RE.fullmatch(episode):
+        die("集数编号只能包含字母、数字和 -（例如 001）")
+    return episode
+
+
+def check_fps(fps: int | None) -> int | None:
+    if fps is not None and not 15 <= fps <= 60:
+        die("--fps 必须在 15 到 60 之间")
+    return fps
+
+
 def rel(p: Path) -> str:
     try:
         return str(p.relative_to(ROOT)).replace("\\", "/")
@@ -778,7 +798,7 @@ def sync_registry() -> None:
     if EPISODES_DIR.is_dir():
         for d in EPISODES_DIR.iterdir():
             timeline = d / "timeline.json"
-            if not re.fullmatch(r"[A-Za-z0-9-]+", d.name) or not timeline.is_file():
+            if not EPISODE_RE.fullmatch(d.name) or not timeline.is_file():
                 continue
             title = titles.get(d.name)
             if title is None:
@@ -971,16 +991,16 @@ def srt_time(t: float) -> str:
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
 
-def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_missing: bool = False) -> dict:
+def build(episode: str, args: argparse.Namespace | None = None, verbose: bool = True, fill_missing: bool = False) -> dict:
     """生成配音、字幕、时间线和出图提示词。fill_missing=True 时，没有图片的分镜暂用相邻画面的图片（一键生成导出时用）。"""
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         die("没有找到 ffmpeg，请先安装（例如 scoop install ffmpeg）")
     ep_dir = EPISODES_DIR / episode
     sb_path = ep_dir / "storyboard.json"
-    md_path = find_script(episode, args.script)
+    md_path = find_script(episode, getattr(args, "script", None))
 
     stale_images = 0
-    if args.redraft or not sb_path.exists():
+    if getattr(args, "redraft", False) or not sb_path.exists():
         if md_path is None or not md_path.exists():
             die(missing_script(episode))
         ep_dir.mkdir(parents=True, exist_ok=True)
@@ -988,8 +1008,11 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
         if sb_path.exists():
             shutil.copyfile(sb_path, ep_dir / "storyboard.bak.json")
             print("旧分镜已备份为 storyboard.bak.json")
-        draft = make_draft(episode, md_path, args.voice, args.rate, getattr(args, "images", None),
-                           fps=getattr(args, "fps", None))
+        draft = make_draft(
+            episode, md_path,
+            getattr(args, "voice", "zh-CN-YunxiNeural"), getattr(args, "rate", "+5%"),
+            getattr(args, "images", None), fps=getattr(args, "fps", None),
+        )
         write_json(sb_path, draft)
         print(f"已根据 {md_path.name} 生成分镜草稿：{rel(sb_path)}"
               "（画风 imageStyle 和每个分镜的 visual、prompt 待填写，可用 npm run storyboard 让 AI 来写）")
@@ -1028,7 +1051,6 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
 
     scenes_out: list[dict] = []
     captions: list[dict] = []
-    lines_out: list[dict] = []
     chapter_label = None
     for si, sc in enumerate(sb["scenes"]):
         is_chapter = sc.get("type") == "chapter"
@@ -1044,7 +1066,6 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
             plan.append(tts_text)
             samples += length
             t1 = now()
-            lines_out.append({"scene": sc["id"], "text": text, "start": round(t0, 3), "end": round(t1, 3)})
             if not is_chapter:
                 captions.extend(line_captions(text, tts_text, mapping, words, t0, t1))
         if is_chapter:
@@ -1123,7 +1144,7 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
         "title": sb.get("title", ""), "subtitle": sb.get("subtitle", ""),
         "width": width, "height": height, "fps": fps, "duration": round(total, 3),
         "audio": f"episodes/{episode}/narration.wav", "bgm": bgm,
-        "scenes": scenes_out, "captions": captions, "lines": lines_out,
+        "scenes": scenes_out, "captions": captions,
     }
     write_json(ep_dir / "timeline.json", timeline)
 
@@ -1241,21 +1262,11 @@ def build(episode: str, args: argparse.Namespace, verbose: bool = True, fill_mis
         print(f"下一步：npm run dev 预览；满意后 npm run render -- {episode} --cover 导出视频和封面")
     if stale_images:
         warn_stale_images(episode, stale_images)
-    have_ids = {sc["id"] for sc in have}
-    return {
-        "duration": total,
-        "need": len(need),
-        "have": len(have),
-        "missing": [sc["id"] for sc in need if sc["id"] not in have_ids],
-        "no_prompt": no_prompt,
-        "filled": filled,
-    }
+    return {"need": len(need), "have": len(have), "filled": filled}
 
 
 def main() -> None:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
-        sys.stderr.reconfigure(errors="replace")
+    fix_stdio()
     parser = argparse.ArgumentParser(description="口播文案 → 配音 + 字幕 + 分镜时间线")
     parser.add_argument("episode", help="集数编号，例如 001")
     parser.add_argument("--script", help="文案 .md 路径（默认自动找 texts/ 里以集数编号开头的 .md）")
@@ -1267,10 +1278,8 @@ def main() -> None:
     parser.add_argument("--fill-missing", action="store_true",
                         help="没有图片的分镜暂用相邻画面的图片（导出前用，和 npm run make 导出时一样）")
     args = parser.parse_args()
-    if args.fps is not None and not 15 <= args.fps <= 60:
-        die("--fps 必须在 15 到 60 之间")
-    if not re.fullmatch(r"[A-Za-z0-9-]+", args.episode):
-        die("集数编号只能包含字母、数字和 -（例如 001）")
+    check_episode_id(args.episode)
+    check_fps(args.fps)
     build(args.episode, args, fill_missing=args.fill_missing)
 
 

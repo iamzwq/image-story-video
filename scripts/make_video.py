@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import math
-import re
 import shutil
 import subprocess
 import sys
@@ -31,8 +30,6 @@ import render as rd  # noqa: E402
 from api_common import llm_settings, missing_llm_vars  # noqa: E402
 from envfile import load_env  # noqa: E402
 
-REMOTION_CLI = rd.REMOTION_CLI
-
 
 def stage(n: int, title: str) -> None:
     print(f"\n========== [{n}/4] {title} ==========", flush=True)
@@ -44,10 +41,6 @@ def image_args(args: argparse.Namespace) -> argparse.Namespace:
         yes=True, dry_run=False, auto_fix=True, max_cost=args.max_cost, workers=args.workers,
         keep_png=False, rebuild=False, refs=args.refs,
     )
-
-
-def build_args(args: argparse.Namespace) -> argparse.Namespace:
-    return argparse.Namespace(script=args.script, redraft=False, voice=args.voice, rate=args.rate, fps=args.fps)
 
 
 def missing_images(episode: str) -> list[dict]:
@@ -87,9 +80,7 @@ def file_duration(path: Path) -> float | None:
 
 
 def main() -> None:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
-        sys.stderr.reconfigure(errors="replace")
+    be.fix_stdio()
     parser = argparse.ArgumentParser(description="一键生成：文案 → 分镜 → 配音 → 出图 → 导出视频")
     parser.add_argument("episode", help="集数编号，例如 002")
     parser.add_argument("--script", help="文案 .md 路径（默认自动找 texts/ 里以集数编号开头的 .md）")
@@ -104,10 +95,8 @@ def main() -> None:
     parser.add_argument("--images", type=int, help="新写分镜时，整集用这么多张图（不加就约每 30 秒一张）")
     parser.add_argument("--fps", type=int, help=f"新写分镜时使用的帧率（15–60，默认 {be.DEFAULT_FPS}，也可在 .env 用 VIDEO_FPS 设置）")
     args = parser.parse_args()
-    if not re.fullmatch(r"[A-Za-z0-9-]+", args.episode):
-        be.die("集数编号只能包含字母、数字和 -（例如 002）")
-    if args.fps is not None and not 15 <= args.fps <= 60:
-        be.die("--fps 必须在 15 到 60 之间")
+    be.check_episode_id(args.episode)
+    be.check_fps(args.fps)
 
     load_env(be.ROOT)
     started = time.time()
@@ -118,11 +107,7 @@ def main() -> None:
     # ---- 预检：在花钱之前，把能检查的都检查一遍
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         be.die("没有找到 ffmpeg，请先安装（winget install Gyan.FFmpeg）")
-    node = shutil.which("node")
-    if not node:
-        be.die("没有找到 Node.js，请先安装（winget install OpenJS.NodeJS.LTS），装完重新打开终端")
-    if not REMOTION_CLI.exists():
-        be.die("还没有安装依赖：请先在项目文件夹里运行 npm install")
+    node = rd.node_or_die()
     need_storyboard = not sb_path.exists()
     md_path = gs.find_md(episode, args.script) if need_storyboard else None
     if need_storyboard and llm_settings() is None:
@@ -148,19 +133,19 @@ def main() -> None:
               f"想让大模型重写，先运行 {redo}")
 
     stage(2, "配音、字幕、时间线")
-    be.build(episode, build_args(args), verbose=False)
+    be.build(episode, verbose=False)
 
     stage(3, "出图")
     missing = missing_images(episode)
     check_prompts(episode, missing)
-    images_result = {"done": 0, "failed": [], "fixed": [], "cost": 0.0, "spent": 0.0}
+    images_result = {"done": 0, "fixed": [], "spent": 0.0}
     if missing:
         images_result = gi.run(image_args(args))
     else:
         print("所有分镜都已经有图片，跳过")
 
     stage(4, "导出视频")
-    info = be.build(episode, build_args(args), verbose=False, fill_missing=True)
+    info = be.build(episode, verbose=False, fill_missing=True)
     if info["need"] and not info["have"]:
         be.die("一张图片都没有生成成功，已停止，没有导出视频。请检查上面的出图报错")
     output.parent.mkdir(parents=True, exist_ok=True)

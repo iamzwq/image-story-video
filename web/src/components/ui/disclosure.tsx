@@ -8,13 +8,11 @@ export const Disclosure: React.FC<{
   title: React.ReactNode;
   meta?: React.ReactNode;
   open?: boolean;
-  defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   size?: "lg" | "sm";
-  className?: string;
   children: React.ReactNode;
-}> = ({ title, meta, open, defaultOpen, onOpenChange, size = "lg", className, children }) => (
-  <Collapsible.Root open={open} defaultOpen={defaultOpen} onOpenChange={onOpenChange} className={className}>
+}> = ({ title, meta, open, onOpenChange, size = "lg", children }) => (
+  <Collapsible.Root open={open} onOpenChange={onOpenChange}>
     <Collapsible.Trigger
       className={cn(
         "group flex w-full cursor-pointer items-center gap-2.5 rounded-sm text-left outline-hidden focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-4 focus-visible:outline-ink",

@@ -21,9 +21,7 @@ export type Storyboard = {
   fps?: number;
   voice?: string;
   rate?: string;
-  pronunciation?: Record<string, string>;
   imageStyle?: string;
-  cast?: Record<string, string>;
   scenes: Scene[];
   [key: string]: unknown;
 };
@@ -48,7 +46,7 @@ export type JobLog = Job & { lines: string[]; offset: number; truncated: boolean
 
 export type Stage = "script" | "draft" | "images" | "ready" | "done";
 
-export type OutFile = { name: string; url: string; size: number; mtime: number; stale?: boolean };
+type OutFile = { name: string; url: string; size: number; mtime: number; stale?: boolean };
 
 export type EpisodeSummary = {
   id: string;
@@ -67,13 +65,12 @@ export type EpisodeSummary = {
   job: Job | null;
 };
 
-export type SceneImage = { url: string; prompt: string | null; model: string | null };
+export type SceneImage = { url: string };
 
 export type EpisodeDetail = EpisodeSummary & {
   script: { name: string; text: string } | null;
   storyboard: Storyboard | null;
   sceneImages: Record<string, SceneImage>;
-  castImages: Record<string, string>;
   timeline: Timeline | null;
   timelineVersion: string | null;
   durations: Record<string, number>;
@@ -85,7 +82,7 @@ export type Ready = { llm: boolean; image: string | null; imageError: string; ff
 
 export type EpisodeList = { episodes: EpisodeSummary[]; ready: Ready };
 
-export type SettingValue = { set: boolean; override: boolean; value?: string; hint?: string };
+type SettingValue = { set: boolean; override: boolean; value?: string; hint?: string };
 
 export type ModelInfo = { id: string; price: number | null; refs: number; refPrice: number; refFree: number };
 

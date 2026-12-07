@@ -3,7 +3,7 @@ import { Check, ChevronsUpDown } from "lucide-react";
 import React from "react";
 import { cn } from "../../lib/cn";
 
-export type SelectItem = { value: string; label: React.ReactNode };
+type SelectItem = { value: string; label: React.ReactNode };
 
 export const Select: React.FC<{
   value: string;

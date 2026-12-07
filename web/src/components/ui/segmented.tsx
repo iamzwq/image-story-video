@@ -3,7 +3,7 @@ import { ToggleGroup } from "@base-ui/react/toggle-group";
 import React from "react";
 import { cn } from "../../lib/cn";
 
-export type SegmentedOption<T extends string> = { value: T; label: React.ReactNode; title?: string };
+type SegmentedOption<T extends string> = { value: T; label: React.ReactNode; title?: string };
 
 /** 单选按钮组：选中的那一项填主色、带投影 */
 export const Segmented = <T extends string>({

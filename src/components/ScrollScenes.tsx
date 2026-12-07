@@ -29,7 +29,6 @@ type PlacedSegment = {
   seg: ImageScene;
   stripIndex: number;
   partIndex: number;
-  partCount: number;
   rangeStart: number; // 在本幅画水平余量 [0, 1] 里的起止比例
   rangeEnd: number;
 };
@@ -64,7 +63,7 @@ const buildStrips = (segments: ImageScene[]): { strips: Strip[]; placed: PlacedS
       const rangeStart = acc / total;
       acc += durs[partIndex];
       const rangeEnd = acc / total;
-      placed.push({ seg, stripIndex, partIndex, partCount: group.length, rangeStart, rangeEnd });
+      placed.push({ seg, stripIndex, partIndex, rangeStart, rangeEnd });
     });
   });
   return { strips, placed };

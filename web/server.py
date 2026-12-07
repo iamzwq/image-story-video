@@ -74,7 +74,7 @@ MODEL_CHOICES = {
     "ark": ("ARK_IMAGE_MODEL", ["doubao-seedream-5-5-261028", "doubao-seedream-5-0-flash-260915"]),
 }
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
-EP_RE = re.compile(r"[A-Za-z0-9-]+")
+EP_RE = be.EPISODE_RE
 VOICE_RE = re.compile(r"[a-z]{2,3}-[A-Z]{2}(?:-[A-Za-z]+)?-[A-Za-z]+Neural")
 RATE_RE = re.compile(r"[+-]\d{1,3}%")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -506,29 +506,19 @@ def detail(ep: str) -> dict:
     data["storyboard"] = sb
     data["options"] = saved_options(ep)
     scene_images: dict[str, dict] = {}
-    cast_images: dict[str, str] = {}
     if sb:
-        manifest = be.read_json(ep_dir / "images" / "_generated.json")
         for sc in image_scenes(sb):
             sid = str(sc["id"])
             rel = be.find_image(ep_dir, ep, sid)
             if rel:
-                made = manifest.get(sid) if isinstance(manifest.get(sid), dict) else {}
-                scene_images[sid] = {"url": public_url(rel), "prompt": made.get("prompt"), "model": made.get("model")}
-        cast = sb.get("cast") if isinstance(sb.get("cast"), dict) else {}
-        for name in cast:
-            sheet = be.find_cast_image(ep_dir / "images" / be.CAST_DIR, str(name))
-            if sheet:
-                cast_images[name] = file_url(sheet)
+                scene_images[sid] = {"url": public_url(rel)}
     data["sceneImages"] = scene_images
-    data["castImages"] = cast_images
     timeline, durations, version = None, {}, None
     tl_path = ep_dir / "timeline.json"
     with contextlib.suppress(OSError, ValueError):
         timeline = json.loads(tl_path.read_text(encoding="utf-8"))
         version = str(tl_path.stat().st_mtime_ns)
     if isinstance(timeline, dict):
-        timeline.pop("lines", None)
         for s in timeline.get("scenes", []):
             if s.get("image"):
                 s["image"] = public_url(s["image"])
@@ -599,11 +589,6 @@ def validate_storyboard(sb) -> None:
         for key in ("visual", "prompt", "kicker", "title"):
             if key in sc and not isinstance(sc[key], str):
                 raise HttpError(400, f"{sc['id']} 的 {key} 必须是文字")
-
-
-def file_url(path: Path) -> str:
-    """public/ 里一个文件的网址。"""
-    return public_url(path.relative_to(be.ASSET_DIR).as_posix())
 
 
 # ---------------------------------------------------------------- 出图费用预估
@@ -1359,9 +1344,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(errors="replace")
+    be.fix_stdio()
     parser = argparse.ArgumentParser(description="网页版：在浏览器里点一点做视频")
     parser.add_argument("--host", default="127.0.0.1", help="监听地址，默认只允许本机访问")
     parser.add_argument("--port", type=int, default=3100, help="端口，默认 3100")

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-export type Route = { page: "home" } | { page: "settings" } | { page: "new" } | { page: "episode"; id: string };
+type Route = { page: "home" } | { page: "settings" } | { page: "new" } | { page: "episode"; id: string };
 
 const parseRoute = (): Route => {
   const hash = window.location.hash.replace(/^#\/?/, "");
@@ -17,11 +17,7 @@ const parseRoute = (): Route => {
 // 有未保存的修改时，页面设置一个离开前的确认；返回 false 就留在当前页
 let leaveGuard: (() => boolean) | null = null;
 
-export const setLeaveGuard = (guard: (() => boolean) | null) => {
-  leaveGuard = guard;
-};
-
-export const confirmLeave = () => window.confirm("有未保存的修改，离开这一页会丢掉这些修改。确定离开吗？");
+const confirmLeave = () => window.confirm("有未保存的修改，离开这一页会丢掉这些修改。确定离开吗？");
 
 export const useRoute = () => {
   const [route, setRoute] = useState(parseRoute);
@@ -52,11 +48,11 @@ export const useLeaveGuard = (dirty: boolean, allowLeave?: () => boolean) => {
     if (!dirty) {
       return;
     }
-    setLeaveGuard(() => Boolean(allow.current?.()) || confirmLeave());
+    leaveGuard = () => Boolean(allow.current?.()) || confirmLeave();
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => {
-      setLeaveGuard(null);
+      leaveGuard = null;
       window.removeEventListener("beforeunload", warn);
     };
   }, [dirty]);

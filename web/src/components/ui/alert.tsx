@@ -1,22 +1,21 @@
-import { Check, Info, type LucideIcon, TriangleExclamationPoint, X } from "lucide-react";
+import { Check, type LucideIcon, TriangleExclamationPoint, X } from "lucide-react";
 import React from "react";
 import { cn } from "../../lib/cn";
 
-export type AlertTone = "info" | "ok" | "warn" | "error";
+type AlertTone = "ok" | "warn" | "error";
 
 const tones: Record<AlertTone, { box: string; icon: string; Mark: LucideIcon }> = {
-  info: { box: "bg-info-soft", icon: "bg-info", Mark: Info },
   ok: { box: "bg-ok-soft", icon: "bg-ok", Mark: Check },
   warn: { box: "bg-warn-soft", icon: "bg-warn", Mark: TriangleExclamationPoint },
   error: { box: "bg-danger-soft", icon: "bg-danger", Mark: X },
 };
 
 export const Alert: React.FC<{
-  tone?: AlertTone;
+  tone: AlertTone;
   onClose?: () => void;
   className?: string;
   children: React.ReactNode;
-}> = ({ tone = "info", onClose, className, children }) => {
+}> = ({ tone, onClose, className, children }) => {
   const t = tones[tone];
   return (
     <div

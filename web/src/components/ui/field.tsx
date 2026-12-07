@@ -3,7 +3,7 @@ import { Input as BaseInput } from "@base-ui/react/input";
 import React from "react";
 import { cn } from "../../lib/cn";
 
-export const controlClass =
+const controlClass =
   "w-full min-w-0 rounded-base border-2 border-ink bg-white px-3 py-2 text-sm text-ink outline-hidden transition-shadow " +
   "placeholder:text-muted/85 focus:shadow-brutal-sm pointer-coarse:py-3 " +
   "disabled:cursor-not-allowed disabled:bg-paper disabled:text-muted";

@@ -300,7 +300,7 @@ def parse_target(target: str, still: bool) -> tuple[str, str]:
         candidates.append((m.group(1), target))
     candidates.append((target, f"ep{target}"))
     for episode, composition in candidates:
-        if re.fullmatch(r"[A-Za-z0-9-]+", episode) and (be.EPISODES_DIR / episode / "timeline.json").is_file():
+        if be.EPISODE_RE.fullmatch(episode) and (be.EPISODES_DIR / episode / "timeline.json").is_file():
             if composition.endswith("-cover") and not still:
                 be.die(f"封面请用 npm run cover -- {episode}，或者导出视频时加 --cover")
             return episode, composition
@@ -308,9 +308,7 @@ def parse_target(target: str, still: bool) -> tuple[str, str]:
 
 
 def main() -> None:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
-        sys.stderr.reconfigure(errors="replace")
+    be.fix_stdio()
     args = sys.argv[1:]
     still, cover = "--still" in args, "--cover" in args
     args = [a for a in args if a not in ("--still", "--cover")]

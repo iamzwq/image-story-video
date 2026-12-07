@@ -2,8 +2,8 @@ import { Button as BaseButton } from "@base-ui/react/button";
 import React from "react";
 import { cn } from "../../lib/cn";
 
-export type ButtonVariant = "primary" | "default" | "dark" | "link";
-export type ButtonSize = "md" | "sm";
+type ButtonVariant = "primary" | "default" | "dark" | "link";
+type ButtonSize = "md" | "sm";
 
 const base =
   "inline-flex items-center justify-center gap-1.5 whitespace-nowrap font-bold no-underline select-none cursor-pointer " +
@@ -38,7 +38,7 @@ export const buttonClass = ({
 }: { variant?: ButtonVariant; size?: ButtonSize; block?: boolean; className?: string } = {}) =>
   cn(base, variants[variant], variant === "link" ? "" : sizes[size], block && "w-full", className);
 
-export type ButtonProps = Omit<React.ComponentProps<typeof BaseButton>, "className"> & {
+type ButtonProps = Omit<React.ComponentProps<typeof BaseButton>, "className"> & {
   variant?: ButtonVariant;
   size?: ButtonSize;
   block?: boolean;

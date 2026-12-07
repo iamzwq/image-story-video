@@ -779,9 +779,7 @@ def find_md(episode: str, script: str | None) -> Path:
 
 
 def main() -> None:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
-        sys.stderr.reconfigure(errors="replace")
+    be.fix_stdio()
     parser = argparse.ArgumentParser(description="用大模型把口播文案写成分镜")
     parser.add_argument("episode", help="集数编号，例如 002")
     parser.add_argument("--script", help="文案 .md 路径（默认自动找 texts/ 里以集数编号开头的 .md）")
@@ -792,15 +790,12 @@ def main() -> None:
     parser.add_argument("--fps", type=int, help=f"帧率（15–60，默认 {be.DEFAULT_FPS}，也可在 .env 用 VIDEO_FPS 设置）")
     parser.add_argument("--style", action="store_true", help="给已有的分镜按内容重新推荐画风，只改 imageStyle（旧文件会备份）")
     args = parser.parse_args()
-    if not re.fullmatch(r"[A-Za-z0-9-]+", args.episode):
-        be.die("集数编号只能包含字母、数字和 -（例如 002）")
-    if args.fps is not None and not 15 <= args.fps <= 60:
-        be.die("--fps 必须在 15 到 60 之间")
+    be.check_episode_id(args.episode)
+    be.check_fps(args.fps)
 
     load_env(be.ROOT)
     require_llm()
     sb_path = be.EPISODES_DIR / args.episode / "storyboard.json"
-    build_args = argparse.Namespace(script=args.script, redraft=False, voice=args.voice, rate=args.rate, fps=args.fps)
     if args.style:
         if args.force:
             be.die("--style 只改现有分镜的画风，--force 按文案全部重写，不能一起用")
@@ -809,7 +804,7 @@ def main() -> None:
         if not shutil.which("ffmpeg"):
             be.die("没有找到 ffmpeg，请先安装（例如 winget install Gyan.FFmpeg）")
         if restyle_storyboard(args.episode):
-            be.build(args.episode, build_args)
+            be.build(args.episode)
             print(f"已有的图片要重画才会用上新画风（会重新收费），全部重画：npm run images -- {args.episode} --force")
         return
     if sb_path.exists() and not args.force:
@@ -820,7 +815,7 @@ def main() -> None:
         be.die("没有找到 ffmpeg，请先安装（例如 winget install Gyan.FFmpeg）")
 
     stale_images = create_storyboard(args.episode, md_path, args.voice, args.rate, args.images, fps=args.fps)
-    be.build(args.episode, build_args)
+    be.build(args.episode)
     print(f"建议先打开 {be.rel(sb_path.with_name('prompts.md'))} 看一遍画面描述，不满意的地方可以直接改 storyboard.json 或让 AI 改。")
     hint = consistency_hint(args.episode, be.load_storyboard(sb_path)["scenes"])
     if hint:

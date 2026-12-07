@@ -22,13 +22,12 @@ import render as rd  # noqa: E402
 
 
 def main() -> None:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
-        sys.stderr.reconfigure(errors="replace")
+    be.fix_stdio()
     parser = argparse.ArgumentParser(description="生成视频封面：第一个画面 + 黑底白字标题")
     parser.add_argument("episode", help="集数编号，例如 002")
     parser.add_argument("--output", help="封面保存位置（.jpg 或 .png），默认 out/<集数>-cover.jpg")
     args = parser.parse_args()
+    be.check_episode_id(args.episode)
 
     node = rd.node_or_die()
     if not (be.EPISODES_DIR / args.episode / "timeline.json").exists():
