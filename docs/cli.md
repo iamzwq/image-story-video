@@ -1,35 +1,34 @@
 # 命令行制作视频
 
-网页版（`npm run web`）能做的，命令行都能做，网页上的每个操作也都是在后台运行这些命令。下面这些只有命令行能做：对比不同生图平台或模型的效果、只导出一段或半分辨率的样片、硬件加速导出、在 Remotion 里逐帧预览，以及直接改 `storyboard.json` 里网页上没有入口的设置（停顿、背景音乐等）。
+网页版（`npm run web`）能做的，命令行都能做，网页上的每个操作也都是在后台运行这些命令。下面这些只有命令行能做：在 Remotion 里逐帧预览背景和封面、只更新封面、直接改 `episode.json` 里网页上没有入口的设置（开头和结尾的停顿、氛围声的精确音量、负面提示词等）。
 
 网页和命令行用的是同一套文件（`texts/`、`public/episodes/`、`out/`，在 `.env` 里设置了 `DATA_DIR` 时都在那个文件夹里，见 README 的「[数据目录](../README.md#数据目录)」），可以混着用。准备环境、填写 API Key 见 [README](../README.md#快速开始)，文案的写法见「[文案怎么写](../README.md#文案怎么写)」。命令行不会检查 uv 和 FFmpeg 装没装：运行一次 `npm run web` 按提示装好，或者按 README 里的命令自己装。
 
-所有命令在项目文件夹里运行。**传给脚本的参数要写在 `--` 后面**，例如 `npm run images -- 001 --refs`，否则参数会被 npm 拿走。
+所有命令在项目文件夹里运行。**传给脚本的参数要写在 `--` 后面**，例如 `npm run image -- 001 --force`，否则参数会被 npm 拿走。
 
 ## 一键生成
 
-把文案放进项目根目录的 `texts/` 文件夹，文件名以集数编号开头，例如 `texts/002.《负荆请罪》.md`（`——` 前面是标题，后面是副标题，都显示在视频开头）。然后运行：
+把文案放进项目根目录的 `texts/` 文件夹，文件名以集数编号开头，例如 `texts/002.《负荆请罪》.md`（`——` 前面是标题，后面是副标题，显示在画面顶部和封面上）。然后运行：
 
 ```powershell
 npm run make -- 002
 ```
 
-大模型写分镜 → 配音 → 出图 → 导出，成片在 `out/002.mp4`，封面在 `out/002-cover.jpg`。5 分钟左右的视频大约要 15–30 分钟，出图约 1–2 元。中途断了重新运行同一条命令即可，做完的部分不会重做、不会重复花钱。
+AI 准备 → 配音 → 出图 → 导出，视频在 `out/002.mp4`，纯音频在 `out/002.m4a`，封面在 `out/002-cover.jpg`（9:16）、`out/002-cover-3x4.jpg`、`out/002-cover-1x1.jpg`。出图 1 张约 0.13 元；20 分钟的视频导出约 2 分钟。中途断了重新运行同一条命令即可，做完的部分不会重做、不会重复花钱。
 
 ## 分步制作
 
 | 步骤 | 命令 | 说明 |
 | --- | --- | --- |
-| 1. 写分镜 | `npm run storyboard -- 002` | 写完自动生成配音、字幕和 `prompts.md` |
-| 2. 检查、修改 | 看 `public/episodes/002/prompts.md`；改了 `storyboard.json` 就运行 `npm run voice -- 002` | 见「[修改视频内容](#修改视频内容)」 |
-| 3. 出图 | `npm run images -- 002` | 第一次可以加 `--compare` 对比平台或模型 |
-| 4. 预览 | `npm run dev` | 浏览器左侧选 `ep002`，按空格播放；`ep002-cover` 是封面 |
-| 5. 导出 | `npm run render -- 002 --cover` | 成片在 `out/002.mp4`，封面在 `out/002-cover.jpg`；不加 `--cover` 只导出视频，单独生成封面用 `npm run cover -- 002` |
+| 1. AI 准备 | `npm run ai -- 002` | 纠正读音、设计画面，写进 `episode.json`，接着自动配音 |
+| 2. 检查、修改 | 改了 `episode.json` 或文案就运行 `npm run voice -- 002` | 见「[修改视频内容](#修改视频内容)」 |
+| 3. 出图 | `npm run image -- 002` | 存成 `public/episodes/002/image.jpg` |
+| 4. 预览 | `npm run dev` | 浏览器左侧选 `ep002`，按空格播放；`ep002-backdrop` 是视频背景，`ep002-cover` 等是封面 |
+| 5. 导出 | `npm run render -- 002` | 视频、纯音频和三张封面都在 `out/` |
 
-- 想先试看效果：写分镜时加 `--images 4`，生成一版 4 张图的看看画风和人物，满意了再用 `--force` 按正常张数重写分镜、重新出图。
-- **没配置大模型**：可以让 AI 助手写分镜，或者运行 `npm run voice -- 002` 按配音时长生成草稿，再自己填写 `imageStyle`（画风）和每个分镜的 `visual`、`prompt`。
-- **不用生图 API**：把 `prompts.md` 里的提示词复制到[即梦](https://jimeng.jianying.com/)、[豆包](https://www.doubao.com/)等网页工具，出 16:9 横图，按分镜编号命名（`S01.jpg`……）放进 `public/episodes/002/images/`，再运行 `npm run voice -- 002`。
-- 字幕已经烧在画面里；发布平台支持外挂字幕的话，也可以上传 `captions.srt`。
+- **没配置大模型**：运行 `npm run voice -- 002`，会按默认设置新建 `episode.json` 并配好音，再自己填写 `prompt`（画面描述）和 `imageStyle`（画风）。
+- **不用生图 API**：运行 `npm run image -- 002 --dry-run` 看完整的提示词，复制到[即梦](https://jimeng.jianying.com/)、[豆包](https://www.doubao.com/)等网页工具，出 9:16 竖图，存成 `public/episodes/002/image.jpg`。
+- 字幕在导出时烧进画面；发布平台支持外挂字幕的话，也可以上传 `public/episodes/002/captions.srt`。
 
 ## 命令参考
 
@@ -37,128 +36,95 @@ npm run make -- 002
 
 ### npm run make：一键生成
 
-依次执行：检查工具和 API Key → 写分镜（已有就跳过）→ 配音和时间线 → 给缺图的分镜出图（不询问费用，预计超过上限时在花钱前停止；被审核拦下的让大模型改写提示词重试一次）→ 导出 → 生成封面。仍然缺图的分镜暂时用相邻画面代替，结束时会列出编号。
+依次执行：检查工具和 API Key → AI 准备（已经有画面描述或画面时跳过）→ 配音、混音和时间线 → 出图（已有画面时跳过；被审核拦下时让大模型改写提示词重试一次）→ 导出视频、纯音频和封面。
 
 | 参数 | 作用 | 默认 |
 | --- | --- | --- |
-| `--provider <平台>` | 生图平台，写法同 images | `.env` 的 `IMAGE_PROVIDER` |
-| `--max-cost <元>` | 出图费用上限 | `20` |
-| `--output <路径>` | 成片保存位置，封面存在同一个文件夹（`<文件名>-cover.jpg`） | `out/<集数>.mp4` |
-| `--workers <数量>` | 出图时同时发出的请求数 | `2` |
-| `--refs` | 出图带参考图，同 images | 不带参考图 |
-| `--script`、`--voice`、`--rate`、`--images`、`--fps` | 同 storyboard，只在新写分镜时生效 | — |
+| `--provider <平台>` | 生图平台，写法同 image | `.env` 的 `IMAGE_PROVIDER` |
+| `--output <路径>` | 视频保存位置，纯音频和封面放在同一个文件夹，名字跟着变 | `out/<集数>.mp4` |
+| `--script`、`--voice`、`--rate` | 同 ai，只在还没准备过时生效 | — |
 
-已经有分镜时 make 直接沿用。分镜如果是草稿（没有提示词）或者没有画风，make 一开始就会停下，并提示怎么补。
-
-### npm run storyboard：用大模型写分镜
+### npm run ai：用大模型准备读音和画面
 
 | 参数 | 作用 | 默认 |
 | --- | --- | --- |
 | `--script <路径>` | 手动指定文案 | `texts/` 里以集数编号开头的 .md |
-| `--force` | 已有分镜时重写。旧文件备份为 storyboard.bak.json；分镜编号会重排，旧图片可能对不上 | 已有分镜时拒绝覆盖 |
-| `--style` | 只按内容重新推荐画风，改 `imageStyle`（旧文件同样备份） | — |
-| `--voice <音色>` | 配音音色 | `zh-CN-YunxiNeural`（云希） |
-| `--rate <语速>` | 如 `+10%`；放慢时写成 `--rate=-10%` | `+5%` |
-| `--images <张数>` | 整集用这么多张图，拼成一幅长卷。章节比图片多时相邻章节自动共用同一幅画；想先试看效果，写 4 左右 | 约每 30 秒一张 |
-| `--fps <帧率>` | 视频帧率（15–60），也可在 `.env` 里用 `VIDEO_FPS` 设为全局默认 | `24` |
+| `--force` | 已经准备过时重新来一遍：读音和画面都重写，旧文件备份为 `episode.bak.json`，其他设置不变 | 已经准备过时拒绝覆盖 |
+| `--cover` | 只重新设计画面（画风和画面描述），读音和其他设置不动 | — |
+| `--voice <音色>` | 配音音色 | `zh-CN-XiaoxiaoNeural`（晓晓） |
+| `--rate <语速>` | 如 `+5%`；放慢时写成 `--rate=-10%` | `+0%` |
 
-大模型依次做这几件事：
+大模型做两件事：
 
 1. **纠正读音**：多音字、生僻字和古代人名、地名（如 `"单于": "蝉于"`），以及所有带阿拉伯数字的说法（如 `"公元前221年": "公元前二百二十一年"`、`"3-5年": "三到五年"`），写进 `pronunciation`，只影响配音。脚本会用拼音字典和数字换算核对，对不上的不采用。
-2. **推荐画风**：按题材、时代和基调给整集定一个画风，写进 `imageStyle`，末尾自动加上长卷的构图要求（平视略俯的全景、统一地平线、左右两侧画开阔的远景、不要边框和文字）。
-3. **定角色表**：
-   - 只挑戏份最重的主要人物固定外貌，写进 `cast`。人数按画面张数定，大约每 3 张图一个，最多 6 个（10 张图最多 3 个），没有主要人物时为空；顺带一提的人物在分镜里用文字描述。
-   - 不同时代的同一称呼会拆成不同角色（如「东汉少年皇帝」「明熹宗」）。
-4. **写分镜**：把句子按顺序分成正好那么多组，各组时长尽量接近，每组画一张长卷的一段——用角色名指代人物，同一章节沿用地点和光线，都用平视略俯的全景，不画拼贴分格；用 `cast` 标出画面里的角色。
+2. **设计画面**：读完整篇文案，挑一个最能概括整期内容的场景或意象，写出画风（`imageStyle`，末尾自动加上不要边框、拼贴和文字的通用要求）、画面说明（`visual`）和画面描述（`prompt`）。
 
-大模型也会出错，写完后看一遍 `prompts.md`、在预览里听一听，不对的地方直接改 storyboard.json。
+大模型也会出错，写完后在预览里听一听、看一看，不对的地方直接改 `episode.json`。
 
-### npm run voice：配音、字幕、时间线
+### npm run voice：配音、混音、字幕、时间线
 
-改完 storyboard.json 或手动放了图片后运行。只合成改过的句子；台词和停顿都没改时直接沿用上次的配音，一秒左右完成。还没有分镜时，按配音时长生成一份草稿（没有提示词和画风）。
+改了文案或 `episode.json` 后运行。台词直接读 `texts/` 里的文案，只合成改过的句子；只改了停顿或氛围声时只重新拼接、混音，几秒就好。还没有 `episode.json` 时按默认设置新建一个。
+
+生成 `audio.m4a`（人声，打开氛围声时混在一起）、`timeline.json`、`captions.srt` 和 `captions.ass`（导出时烧进画面的字幕）。
 
 | 参数 | 作用 |
 | --- | --- |
-| `--redraft` | 按文案重新生成草稿，提示词会清空（旧文件备份为 storyboard.bak.json） |
-| `--fill-missing` | 还没有图片的分镜暂时用相邻画面的图片，和 make 导出前一样（网页版导出时用） |
-| `--script`、`--voice`、`--rate`、`--images` | 同 storyboard，只在生成新草稿时生效；已有分镜的音色、语速直接改 storyboard.json |
+| `--script <路径>` | 手动指定文案 |
+| `--voice`、`--rate` | 只在新建 `episode.json` 时生效；已有的直接改 `episode.json` |
 
-分镜写好后再改 .md 文案，脚本只提示两边哪里不一致，不会覆盖分镜。
-
-### npm run images：调用 API 出图
+### npm run image：调用 API 出图
 
 | 参数 | 作用 | 默认 |
 | --- | --- | --- |
-| `--only <编号>` | 只画这些分镜，如 `S03,S07`，已有图片也重画 | — |
-| `--force` | 已有图片的分镜也重画 | 跳过已有图片 |
+| `--force` | 已有画面也重画（会重新收费） | 已有画面时跳过 |
 | `--provider <平台>` | `bailian`（或 `qwen`、`aliyun`）、`ark`（或 `seedream`、`doubao`） | `.env` 的 `IMAGE_PROVIDER` |
-| `--compare [模型]` | 从整集均匀挑 4 张，两个平台各出一份，或对比指定模型（如 `--compare z-image-turbo,qwen-image-3.0`）；存到 `compare/` 并生成对比页，不影响正式图片 | — |
-| `--refs` | 带参考图：先给角色画定妆图，再作为参考图一起传给生图接口，人物前后更一致，费用会多一些 | 不带参考图，角色外貌写进提示词 |
-| `--auto-fix` | 被内容审核拦下时让大模型改写提示词重试一次，改写后的提示词写回 storyboard.json | — |
-| `--max-cost <元>` | 预计费用超过就停止 | 不限 |
-| `--dry-run` | 只列出要画的图和完整提示词，不花钱 | — |
-| `--yes`、`-y` | 跳过费用确认 | — |
-| `--workers <数量>` | 同时发出的请求数，常被限流时改成 1 | `2` |
-| `--keep-png` | 保留 PNG 原图 | 转成 JPEG |
+| `--dry-run` | 只显示完整的提示词，不花钱 | — |
 
-出图前会显示张数和预计费用，输入 `y` 才开始。审核没通过或失败的不收费，结束时会列出编号，改好 `prompt` 后用 `--only` 重画。
+出 1 张 1152×2048 的竖图。被内容审核拦下时，配置了大模型的话会让它改写提示词重试一次，改写后的提示词写回 `episode.json`。
 
-**人物前后一致**：默认不带参考图，角色外貌用文字写进每条提示词。加 `--refs` 时，全集出场 2 个及以上画面的角色会先各画一张定妆图（`images/cast/角色名.jpg`），之后每个分镜把出场角色的定妆图作为参考图一起传给生图接口；只出场 1 个画面的角色不新画定妆图，外貌直接写进提示词。
+### npm run render：导出
 
-- 支持参考图的模型：Seedream 4.0 及以上、qwen-image-3.0（每次最多 3 张）、qwen-image-2.x；`z-image-turbo` 不支持。
-- 定妆图不满意：删掉 `images/cast/` 里对应的图，或者改 `cast` 里的外貌（改了外貌或画风会自动重画），再用 `--refs --only` 重画用到这个角色的分镜。也可以按角色名放一张自己准备的图，不会被覆盖。
-- 想先看人物是否一致，用 `--refs --only` 挑几个同一角色的画面出图（写完分镜时会提示挑哪几个）。
+```powershell
+npm run render -- 001                              # 导出 out/001.mp4、out/001.m4a 和三张封面
+npm run render -- 001 --output D:\成片\001.mp4      # 指定视频保存位置，纯音频和封面放在同一个文件夹
+```
+
+先更新配音和时间线（没改动时几秒就好），再用 Remotion 渲染一张视频背景（画面 + 压暗 + 标题）和三张封面，最后用 FFmpeg 把背景、字幕和音频合成 MP4（H.264，CRF 23，24 fps）。画面是静止的，不逐帧渲染，编码速度约 15 倍速。
+
+Remotion 只打包视频模板和这一集的画面（同一个磁盘上用硬链接，不占空间），用完就删。不要直接运行 `npx remotion`：设置了数据目录时它找不到素材。
 
 ### 其他命令
 
 ```powershell
-npm run dev                                          # 预览：左侧选集数，按空格播放；改了文件刷新浏览器即可
-npm run dev -- --port=3001                           # 默认端口被占用时换一个
-npm run render -- 001                                # 导出到 out/001.mp4（写成 ep001 也可以）
-npm run render -- 001 --cover                        # 导出视频，再用同一份打包生成封面 out/001-cover.jpg
-npm run render -- 001 out/001-v2.mp4                 # 指定文件名
-npm run render -- 001 --frames=0-899                 # 只导出前 30 秒，快速检查
-npm run render -- 001 --scale=0.5                    # 半分辨率，适合发样片
-npm run cover -- 001                                 # 生成封面 out/001-cover.jpg：第一个画面 + 黑底白字标题（样式在 src/Cover.tsx）
-npm run cover -- 001 --output out/001-cover.png      # 指定文件名，可以是 .jpg 或 .png
-npm run still -- 001 out/frame.png --frame=60        # 导出第 2 秒的画面
+npm run dev                                   # 预览：左侧选集数，按空格播放；改了文件刷新浏览器即可
+npm run dev -- --port=3001                    # 默认端口被占用时换一个
+npm run cover -- 001                          # 只更新三张封面（改了标题或画面、不想重新导出视频时）
+npm run cover -- 001 --output out/新封面       # 指定保存位置和文件名开头
 uvx --from edge-tts edge-tts --list-voices | Select-String zh-CN   # 查看中文音色
-npm run lint                                         # 改过 src/ 之后检查视频模板代码
+npm run lint                                  # 改过 src/ 或 web/src/ 之后检查代码
 ```
-
-render、still 的集数要写在最前面，后面的参数原样交给 Remotion（见 [remotion render](https://www.remotion.dev/docs/cli/render) 的参数说明）。导出视频默认加 `--crf=23`（Remotion 默认是画质更高的 18；画面是缓慢移动的插画，看不出差别，文件小一半以上）；自己写了 `--crf` 或 `--video-bitrate` 时以你写的为准。它们先单独打包视频模板，再只放进这一集用到的配音和图片（同一个磁盘上用硬链接，不占空间），用完就删，集数再多导出也不会变慢。不要直接运行 `npx remotion render`：它会把整个 public 文件夹（所有集的图片和配音）复制一份，设置了数据目录时还找不到素材。
 
 ## 修改视频内容
 
-视频内容都由 `public/episodes/<集数>/storyboard.json` 决定，改完运行 `npm run voice -- <集数>` 生效。不熟悉 JSON 可以让 AI 助手来改；格式写错时，脚本会提示错在第几行。
-
-台词、读音、音色语速、画风、角色外貌、画面说明、出图提示词、画面里的角色，在网页上就能改；下表里停顿、背景音乐、`negativePrompt`、章节卡这几项，网页上还没有入口，要直接改这个文件。
+台词就是 `texts/` 里的文案，其他都在 `public/episodes/<集数>/episode.json` 里，改完运行 `npm run voice -- <集数>` 生效（画面描述和画风要重画才生效）。不熟悉 JSON 可以让 AI 助手来改；格式写错时，脚本会提示错在第几行。
 
 | 想要 | 改哪里 |
 | --- | --- |
-| 改台词 | 分镜的 `lines` |
+| 改台词 | `texts/` 里的文案 |
 | 纠正读音 | `pronunciation`，如 `"单于": "蝉于"`、`"221年": "二百二十一年"`，字幕仍显示原文 |
 | 换音色、语速 | `voice`、`rate`。常用音色：云希 `zh-CN-YunxiNeural`（默认）、云扬 `zh-CN-YunyangNeural`（新闻腔）、云健 `zh-CN-YunjianNeural`、晓晓 `zh-CN-XiaoxiaoNeural` |
-| 句间停顿 | `pauses`（秒）：`line` 是同一画面的两句之间，`scene` 是换图时 |
-| 某张图停太久或太短 | 把 `lines` 拆到新分镜（起个新编号如 `S03b`，配同名图片），或合并到相邻分镜 |
-| 背景音乐 | 音乐放进该集文件夹，设置 `"bgm": {"file": "bgm.mp3", "volume": 0.08}` |
-| 画风 | `imageStyle`，拼在每条提示词末尾，末尾那段长卷的构图要求不要删。是空的就没法出图：运行 `npm run storyboard -- 002 --style` 让大模型推荐，或者自己写 |
+| 停顿 | `pauses`（秒）：`start` 开头、`line` 同一段的两句之间、`paragraph` 段落之间、`chapter` 章节前后、`end` 讲完以后 |
+| 氛围声 | `ambience`：默认 `null`（不加）；要加就写 `{"noise": "brown", "level": -18}`，`noise` 是 `brown`（棕噪）或 `pink`（粉噪），`level` 是比人声低多少 LU（-40 到 -6） |
+| 画风 | `imageStyle`，拼在画面描述后面，末尾那段通用要求不要删 |
+| 画面 | `prompt`（画什么）；`visual` 是给自己看的画面说明 |
 | 不希望出现的东西 | `negativePrompt`，只有千问生图的 3.0、2.0 系列会用；其他模型要写进 `imageStyle` |
-| 画面说明、出图提示词 | `visual`、`prompt` |
-| 角色长相 | `cast`（角色表），`"角色名": "外貌设定"`，只写各个画面都不变的特征 |
-| 画面里有哪些角色 | 分镜的 `cast`，如 `["东汉少年皇帝"]`，名字和角色表一致；`prompt` 里直接写角色名 |
-| 章节卡 | 章节分镜（`"type": "chapter"`）：`lines` 改成 `[]` 就只显示不读，停留秒数用 `hold`（默认 1.8）；显示的文字改 `title`、`kicker` |
 
-改了画风、平台后想把图全部重画：`npm run images -- 002 --force`（会重新收费）。
+改了画面描述或画风后重画：`npm run image -- 002 --force`（会重新收费）。
 
 ## 常见问题
 
-**一键生成后长卷上有两段一样？** 那张图没生成出来（通常是审核没过），暂时用了相邻画面。改好它的 `prompt` 后运行 `npm run images -- 002 --only 编号`，再运行 `npm run render -- 002 --cover`。
+**导出报错说没有字幕组件（libass）？** 换成完整版 FFmpeg：Windows 用 `winget install Gyan.FFmpeg`，Mac 用 `brew install ffmpeg`。
 
-**人物前后长得不一样？** 带参考图重画：`npm run images -- 002 --force --refs`（会重新收费）。只想换画风的话，用 `npm run storyboard -- 002 --style`。
+**预览和成片的字幕不太一样？** 网页预览用浏览器画字幕，成片由 FFmpeg（libass）烧进画面，字号、位置一样，描边的柔和程度略有差别。
 
-**想少出几张图？** 新写分镜时加 `--images`，如 `npm run make -- 002 --images 8`。已有分镜的要先运行 `npm run storyboard -- 002 --force --images 8`，原来的图片对不上，要重画。
-
-**换音色？** 新写分镜时加 `--voice`，已有分镜改 storyboard.json 的 `voice`。
-
-**独立显卡能加快导出吗？** 基本不能：分镜、配音、出图都在云端，只有导出在本机，主要靠 CPU。有 NVIDIA 显卡（驱动 525 以上）时，可在命令行加 `--hardware-acceleration=if-possible --video-bitrate=10M`，或在 `.env` 中配置 `RENDER_EXTRA_ARGS=--hardware-acceleration=if-possible --video-bitrate=10M`（以及 `RENDER_CONCURRENCY`、`RENDER_X264_PRESET`、`RENDER_CRF`）；没有 NVIDIA 显卡不要开硬件加速，会导出失败。
+**长文案（10–20 分钟）要注意什么？** 不用特别处理：配音按句合成、按句缓存，改一句只重配一句；AI 设计画面时会读全文；导出 20 分钟的视频约 2 分钟，文件约 40–70 MB。分好章节的话，导出后在网页上能复制章节时间戳。

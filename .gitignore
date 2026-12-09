@@ -6,8 +6,7 @@ web/dist/
 __pycache__/
 .env
 .env.tmp
-public/episodes/*/storyboard.bak.json
-public/episodes/*/compare/
+public/episodes/*/episode.bak.json
 public/episodes/
 texts/
 src/episodes.json

@@ -32,25 +32,16 @@ const STATUS_COLOR: Record<JobStatus, string> = {
 
 // 日志里每条命令对应的步骤名
 const COMMAND_LABELS: [RegExp, string][] = [
-  [/gen_storyboard\.py .*--style/, "推荐画风"],
-  [/gen_storyboard\.py/, "写分镜"],
+  [/prepare\.py .*--cover/, "重新设计画面"],
+  [/prepare\.py/, "AI 准备"],
   [/build_episode\.py/, "配音、字幕、时间线"],
-  [/gen_images\.py/, "出图"],
-  [/render\.py/, "导出视频"],
+  [/gen_image\.py/, "出图"],
+  [/render\.py/, "导出"],
   [/make_cover\.py/, "生成封面"],
   [/make_video\.py/, "一键生成"],
 ];
 
-const REMOTION_PHASE: Record<string, string> = {
-  rendered: "渲染画面",
-  rendering: "渲染画面",
-  encoded: "编码视频",
-  encoding: "编码视频",
-  stitched: "合成成片",
-  stitching: "合成成片",
-};
-
-/** 从日志里找出当前步骤和进度：脚本会打印「[3/40] …」「已合成 10/40」，Remotion 会打印「Rendered 120/3000」 */
+/** 从日志里找出当前步骤和进度：脚本会打印「已合成 10/40」「编码进度 45%」，一键生成会打印「[3/4] 出图」这样的分段标题 */
 const parseProgress = (lines: string[]) => {
   let stage = "";
   let subStage = "";
@@ -70,15 +61,15 @@ const parseProgress = (lines: string[]) => {
       progress = null;
       continue;
     }
-    const remotion = /(Rendered|Rendering|Encoded|Encoding|Stitched|Stitching)\D*?(\d+)\s*\/\s*(\d+)/i.exec(line);
-    if (remotion) {
-      subStage = REMOTION_PHASE[remotion[1].toLowerCase()] ?? "";
-      progress = [Number(remotion[2]), Number(remotion[3])];
+    const encode = /^编码进度 (\d+)%/.exec(line);
+    if (encode) {
+      subStage = "编码视频";
+      progress = [Number(encode[1]), 100];
       continue;
     }
-    const m = /^\[(\d+)\/(\d+)\]/.exec(line) ?? /已合成 (\d+)\/(\d+)/.exec(line);
+    const m = /已合成 (\d+)\/(\d+)/.exec(line);
     if (m) {
-      subStage = "";
+      subStage = "合成配音";
       progress = [Number(m[1]), Number(m[2])];
     }
   }
@@ -250,7 +241,7 @@ export const JobPanel: React.FC<{ job: Job; onFinished: () => void }> = ({ job, 
             </>
           }
         >
-          <p>确定取消「{info.title}」吗？已经生成的图片会保留。</p>
+          <p>确定取消「{info.title}」吗？已经生成的配音和图片会保留。</p>
         </Dialog>
       ) : null}
     </Card>

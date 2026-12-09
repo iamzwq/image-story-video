@@ -1,13 +1,12 @@
 import { AudioLines, Clapperboard, FileText, FileUp, Save, Sparkles, Zap } from "lucide-react";
 import React, { useRef, useState } from "react";
-import type { EpisodeSummary, Ready, StoryboardOptions } from "./api";
+import type { EpisodeSummary, Ready, SoundOptions } from "./api";
 import { errorText, formatElapsed, request, speakableChars, speechSeconds } from "./api";
 import {
   Alert,
   Button,
   Card,
   CardTitle,
-  Checkbox,
   Disclosure,
   Field,
   Input,
@@ -20,17 +19,17 @@ import {
 } from "./components/ui";
 import { DEFAULT_OPTIONS } from "./constants";
 import { navigate, setFlash, useLeaveGuard } from "./hooks";
-import { CostLimit, SettingsLink, StoryboardOptionsForm } from "./ui";
+import { AmbienceFields, SettingsLink, VoicePicker } from "./ui";
+
+type Mode = "prepare" | "make";
 
 export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => void }> = ({ ready, onCreated }) => {
   const [title, setTitle] = useState("");
   const [subtitle, setSubtitle] = useState("");
   const [text, setText] = useState("");
-  const [options, setOptions] = useState<StoryboardOptions>(DEFAULT_OPTIONS);
-  const [maxCost, setMaxCost] = useState(20);
-  const [refs, setRefs] = useState(false);
-  // 推荐先写分镜、看过画面再出图；一键生成适合已经熟悉效果的时候
-  const [mode, setMode] = useState<"storyboard" | "make">("storyboard");
+  const [options, setOptions] = useState<SoundOptions>(DEFAULT_OPTIONS);
+  // 默认一键生成；还不能出图时自动退回「先 AI 准备」
+  const [mode, setMode] = useState<Mode>("make");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const created = useRef(false);
@@ -49,7 +48,7 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
     }
   };
 
-  const create = async (next: "storyboard" | "make" | null) => {
+  const create = async (next: Mode | null) => {
     if (!title.trim() || !text.trim()) {
       setError("标题和文案都要填写");
       return;
@@ -66,10 +65,9 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
     }
     if (next) {
       try {
-        const jobOptions = next === "make" ? { ...options, maxCost, refs } : { ...options, maxCost };
-        await request(`/api/episodes/${episode.id}/jobs`, "POST", { kind: next, options: jobOptions });
+        await request(`/api/episodes/${episode.id}/jobs`, "POST", { kind: next });
       } catch (e) {
-        setFlash(`文案已保存，但没能开始${next === "make" ? "一键生成" : "写分镜"}：${errorText(e)}`);
+        setFlash(`文案已保存，但没能开始${next === "make" ? "一键生成" : "AI 准备"}：${errorText(e)}`);
       }
     }
     onCreated();
@@ -80,14 +78,14 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
   const seconds = speechSeconds(text, options.rate);
   const llmMissing = ready !== null && !ready.llm;
   const imageMissing = ready !== null && !ready.image;
-  const making = mode === "make";
-  const startBlocked = busy || llmMissing || (making && imageMissing);
+  const making = mode === "make" && !imageMissing;
+  const price = ready?.imagePrice ? `约 ${ready.imagePrice.toFixed(2)} 元` : "几毛钱";
 
   return (
     <Page>
       <PageHeader
         title="新建视频"
-        subtitle="粘贴口播文案，选好配音和图片张数。AI 负责分镜、配音和出图，把插画拼成一幅横向长卷，最后导出带字幕的 MP4。"
+        subtitle="粘贴口播文案，选好配音。AI 负责纠正读音、设计画面、配音和出图，一张插画配上字幕，最后导出竖屏 MP4、纯音频和封面。"
       />
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(340px,1fr)]">
         <Card className="flex flex-col gap-4">
@@ -115,10 +113,10 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
             />
           </div>
           <div className="grid items-end gap-4 md:grid-cols-2">
-            <Field label="标题" hint="显示在视频顶部和封面上" hintInline>
+            <Field label="标题" hint="显示在画面顶部和封面上" hintInline>
               <Input value={title} maxLength={60} placeholder="例如：负荆请罪" onChange={(e) => setTitle(e.target.value)} />
             </Field>
-            <Field label="副标题" hint="可不填，开场时显示在标题下面" hintInline>
+            <Field label="副标题" hint="可不填，显示在标题下面" hintInline>
               <Input value={subtitle} maxLength={60} onChange={(e) => setSubtitle(e.target.value)} />
             </Field>
           </div>
@@ -132,15 +130,15 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
               className="min-h-86 text-reading"
               value={text}
               rows={16}
-              placeholder={"战国时期，赵国有两位名臣……\n\n## 第一章：完璧归赵\n（用 ## 小标题或「第一章：……」分章节，会显示章节卡）"}
+              placeholder={"战国时期，赵国有两位名臣……\n\n## 第一章：完璧归赵\n（用 ## 小标题或「第一章：……」分章节，导出后能拿到章节时间戳）"}
               onChange={(e) => setText(e.target.value)}
             />
           </Field>
           <Disclosure title="什么样的文案适合？" size="sm">
             <ul className="flex list-disc flex-col gap-1.5 pl-5 text-muted marker:text-ink">
               <li>
-                <strong className="text-ink">适合</strong>：历史人文、讲故事、概念解读、诗词与传统文化等闭上眼睛也能听懂的讲解。画面是约每
-                30 秒一张、从左到右拼成一幅长卷的 AI 插画，图里没有文字，一集只有一个配音音色。
+                <strong className="text-ink">适合</strong>：历史人文、讲故事、概念解读、诗词与传统文化等闭上眼睛也能听懂的讲解。整个视频只有一张
+                AI 插画，图里没有文字，一集只有一个配音音色。长一点也没关系，20 分钟以内都很顺。
               </li>
               <li>
                 <strong className="text-ink">不太适合</strong>
@@ -148,7 +146,7 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
               </li>
               <li>
                 「（停顿）」「【画面：……】」这类写给自己看的提示要先删掉，否则会被当成台词读出来。文案里的数字和容易读错的字，AI
-                写分镜时会自动纠正读音。
+                准备时会自动纠正读音。
               </li>
             </ul>
           </Disclosure>
@@ -158,9 +156,15 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
           <Card className="flex flex-col gap-4">
             <CardTitle className="mb-0">
               <AudioLines />
-              配音和画面
+              配音
             </CardTitle>
-            <StoryboardOptionsForm value={options} onChange={setOptions} compact />
+            <VoicePicker
+              voice={options.voice}
+              rate={options.rate}
+              compact
+              onChange={(voice, rate) => setOptions({ ...options, voice, rate })}
+            />
+            <AmbienceFields ambience={options.ambience} onChange={(ambience) => setOptions({ ...options, ambience })} />
           </Card>
 
           <Card className="flex flex-col gap-4">
@@ -170,39 +174,28 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
             </CardTitle>
             <RadioGroup
               label="制作方式"
-              value={mode}
-              onChange={(v) => setMode(v as "storyboard" | "make")}
+              value={making ? "make" : "prepare"}
+              onChange={(v) => setMode(v as Mode)}
               className="grid gap-2.5"
             >
-              <Radio value="storyboard" className={modeTile}>
-                <span className="flex flex-col gap-0.5">
-                  <strong className="font-black">先写分镜（推荐）</strong>
-                  <span className="text-label text-muted">先看画面描述，满意再出图；想先试看效果，图片张数指定 4 张左右。约 1–3 分钟。</span>
-                </span>
-              </Radio>
               <Radio value="make" disabled={imageMissing} className={modeTile}>
                 <span className="flex flex-col gap-0.5">
                   <strong className="font-black">一键生成</strong>
-                  <span className="text-label text-muted">从分镜一直做到导出，7–8 张图出图约 1–2 元，导出时间随视频时长而定。</span>
+                  <span className="text-label text-muted">
+                    准备、配音、出图、导出一口气做完。出 1 张图{price}，20 分钟的视频导出约 2 分钟。
+                  </span>
+                </span>
+              </Radio>
+              <Radio value="prepare" className={modeTile}>
+                <span className="flex flex-col gap-0.5">
+                  <strong className="font-black">先 AI 准备</strong>
+                  <span className="text-label text-muted">AI 纠正读音、设计画面并配好音，约 1 分钟。看过画面描述、听过配音再出图。</span>
                 </span>
               </Radio>
             </RadioGroup>
-            {making ? (
-              <div className="flex flex-col gap-3 border-l-4 border-ink pl-3.5">
-                <CostLimit
-                  value={maxCost}
-                  onChange={setMaxCost}
-                  label="出图费用上限"
-                  note="（预计超过就不出图，不会花钱）"
-                />
-                <Checkbox checked={refs} onChange={setRefs} disabled={busy}>
-                  带参考图：先给角色画定妆图，人物前后更一致，费用会多一些
-                </Checkbox>
-              </div>
-            ) : null}
-            <Button variant="primary" block disabled={startBlocked} onClick={() => create(mode)}>
+            <Button variant="primary" block disabled={busy || llmMissing} onClick={() => create(making ? "make" : "prepare")}>
               {busy ? <Spinner /> : making ? <Zap /> : <Sparkles />}
-              {making ? "保存并一键生成" : "保存并写分镜"}
+              {making ? "保存并一键生成" : "保存并让 AI 准备"}
             </Button>
             <Button variant="link" className="self-center" disabled={busy} onClick={() => create(null)}>
               <Save />
@@ -210,7 +203,7 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
             </Button>
             {llmMissing || imageMissing ? (
               <Alert tone="warn">
-                {llmMissing ? "还没有填写大模型设置，没法写分镜。" : `还不能出图，所以一键生成用不了：${ready?.imageError}`}{" "}
+                {llmMissing ? "还没有填写大模型设置，AI 没法准备读音和画面。" : `还不能出图，所以一键生成用不了：${ready?.imageError}`}{" "}
                 <SettingsLink />
               </Alert>
             ) : null}

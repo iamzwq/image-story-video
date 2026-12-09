@@ -4,22 +4,29 @@ import {
   Captions,
   Check,
   Clapperboard,
+  Copy,
   Download,
   FileText,
   FolderOpen,
   ImageDown,
+  ImageOff,
   ImagePlus,
+  ListOrdered,
+  Music,
   Palette,
   Pencil,
   Play,
+  Plus,
   RefreshCw,
   Save,
   Sparkles,
+  Trash2,
   Undo2,
   Zap,
 } from "lucide-react";
 import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
-import type { EpisodeDetail, Estimate, Ready, Storyboard, StoryboardOptions } from "./api";
+import type { Chapter } from "../../src/types";
+import type { EpisodeDetail, EpisodeSettings, Ready } from "./api";
 import { errorCode, errorText, formatDuration, formatSize, formatTime, isActive, request } from "./api";
 import {
   Alert,
@@ -28,7 +35,6 @@ import {
   buttonClass,
   Card,
   CardTitle,
-  Checkbox,
   Dialog,
   Disclosure,
   Field,
@@ -37,30 +43,28 @@ import {
   Lightbox,
   Page,
   PageHeader,
+  Segmented,
   Spinner,
   Textarea,
 } from "./components/ui";
 import type { Tone } from "./components/ui";
-import { DEFAULT_OPTIONS } from "./constants";
+import { DEFAULT_OPTIONS, PACES } from "./constants";
 import { takeFlash, useLeaveGuard, usePageRefresh } from "./hooks";
 import { JobPanel } from "./JobPanel";
 import { cn } from "./lib/cn";
-import { SceneList, StoryboardSettings } from "./Storyboard";
-import { CostLimit, SettingsLink, StoryboardOptionsForm } from "./ui";
+import { AmbienceFields, SettingsLink, VoicePicker } from "./ui";
 
 const Preview = React.lazy(() => import("./Preview").then((m) => ({ default: m.Preview })));
 
 type Notice = { tone: "ok" | "warn" | "error"; text: string; code?: string };
-type ImagesRequest = { mode: "missing" | "all" | "only"; ids?: string; title: string };
 type DialogState =
-  | { kind: "images"; request: ImagesRequest }
   | { kind: "confirm"; title: string; body: React.ReactNode; action: string; run: () => void }
-  | { kind: "make" }
-  | { kind: "rewrite" }
   | { kind: "zoom"; url: string; alt?: string };
 
-const STEPS = ["文案", "分镜", "出图", "导出"];
-const STEP_INDEX = { script: 1, draft: 1, images: 2, ready: 3, done: 4 };
+const STEPS = ["文案", "AI 准备", "出图", "导出"];
+const STEP_INDEX = { script: 1, image: 2, ready: 3, done: 4 };
+// 导出速度：画面静止，ffmpeg 编码约 15 倍速，再加上渲染背景和封面的半分钟
+const exportMinutes = (seconds: number) => Math.max(1, Math.round(seconds / 15 / 60 + 0.5));
 
 const scriptTitles = (name: string) => {
   const [title, subtitle = ""] = name
@@ -71,6 +75,8 @@ const scriptTitles = (name: string) => {
 };
 
 const downloadUrl = (url: string, name: string) => `${url}&download=${encodeURIComponent(name)}`;
+
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 /** 「下一步」卡片：角标 + 标题 + 说明 + 操作。tone 为 ok 时角标带对勾 */
 const StepCard: React.FC<{ tag: string; tone?: Tone; title: string; children: React.ReactNode }> = ({
@@ -102,7 +108,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
 }) => {
   const [detail, setDetail] = useState<EpisodeDetail | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [draft, setDraft] = useState<Storyboard | null>(null);
+  const [draft, setDraft] = useState<EpisodeSettings | null>(null);
   const [dirty, setDirty] = useState(false);
   const dirtyRef = useRef(false);
   const [scriptDirty, setScriptDirty] = useState(false);
@@ -112,8 +118,6 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     return flash ? { tone: "warn", text: flash } : null;
   });
   const [dialog, setDialog] = useState<DialogState | null>(null);
-  // 没在这一页改过选项时，用这一集记下的选项（新建视频时选的，或者上次写分镜用的）
-  const [editedOptions, setOptions] = useState<StoryboardOptions | null>(null);
 
   const markDirty = (value: boolean) => {
     dirtyRef.current = value;
@@ -126,7 +130,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
       setDetail(d);
       setLoadError("");
       if (!dirtyRef.current) {
-        setDraft(d.storyboard ? structuredClone(d.storyboard) : null);
+        setDraft(d.episode ? structuredClone(d.episode) : null);
       }
     } catch (e) {
       setLoadError(errorText(e));
@@ -137,7 +141,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     load();
   }, [load]);
   const busy = isActive(detail?.job);
-  // 任务运行时定时刷新，出图时新画好的图会陆续显示出来；切回这一页时也刷新
+  // 任务运行时定时刷新，切回这一页时也刷新
   usePageRefresh(load, busy ? 4000 : null);
   useLeaveGuard(dirty || scriptDirty);
 
@@ -155,20 +159,17 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     );
   }
 
-  const sb = draft;
-  const saved = detail.storyboard;
+  const saved = detail.episode;
   const locked = busy;
   const jobsBlocked = busy || dirty || scriptDirty;
-  const { need, have } = detail.imageCount;
-  const missing = need - have;
   const step = STEP_INDEX[detail.stage];
-  const options = editedOptions ?? detail.options ?? DEFAULT_OPTIONS;
+  const price = ready?.imagePrice ? `约 ${ready.imagePrice.toFixed(2)} 元` : "";
 
-  const startJob = async (kind: string, opts: Record<string, unknown> = {}) => {
+  const startJob = async (kind: string) => {
     setNotice(null);
     setDialog(null);
     try {
-      await request(`/api/episodes/${id}/jobs`, "POST", { kind, options: opts });
+      await request(`/api/episodes/${id}/jobs`, "POST", { kind });
       await load();
       onChanged();
     } catch (e) {
@@ -176,38 +177,41 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     }
   };
 
-  const savedOptions: StoryboardOptions = {
-    voice: saved?.voice ?? options.voice,
-    rate: saved?.rate ?? options.rate,
-    images: options.images,
-  };
+  const confirm = (title: string, body: React.ReactNode, action: string, kind: string) =>
+    setDialog({ kind: "confirm", title, body, action, run: () => startJob(kind) });
 
-  const openImages = (req: ImagesRequest) => setDialog({ kind: "images", request: req });
+  const reprepare = () =>
+    confirm(
+      "AI 重新准备",
+      "大模型会按现在的文案重新纠正读音、重新设计画面（画风和画面描述），网页上改过的这几项会被覆盖，旧设置备份为 episode.bak.json。配音的其他设置不变。已有的画面要重画才会用上新的画面描述。",
+      "重新准备",
+      "prepare",
+    );
+  const redesign = () =>
+    confirm(
+      "AI 重新设计画面",
+      "大模型会按文案重新设计画风和画面描述，读音和配音设置不变。已有的画面要重画才会用上。",
+      "重新设计",
+      "design",
+    );
+  const drawImage = () =>
+    detail.hasImage
+      ? confirm(
+          "重画画面",
+          `按现在的画面描述和画风重新出一张图，会重新收费${price ? `（${price}）` : ""}，原来的图会被替换。`,
+          "重画",
+          "image",
+        )
+      : startJob("image");
+  const make = () =>
+    confirm(
+      "一键生成视频",
+      `依次完成：${detail.prepared || detail.hasImage ? "" : "AI 准备 → "}配音 → ${detail.hasImage ? "" : "出图 → "}导出视频、纯音频和封面，中途不需要操作，已经做好的步骤会跳过。`,
+      "开始",
+      "make",
+    );
 
-  const restyle = () =>
-    setDialog({
-      kind: "confirm",
-      title: "AI 推荐画风",
-      body: "大模型会按文案的题材、时代和基调推荐一个画风，只改画风，其他分镜内容不变。已有的图片要重画才会用上新画风。",
-      action: "推荐画风",
-      run: () => startJob("style"),
-    });
-
-  const render = () => {
-    if (missing > 0) {
-      setDialog({
-        kind: "confirm",
-        title: "导出视频",
-        body: `还有 ${missing} 张图没有生成，导出的视频里先用相邻画面代替。确定现在导出吗？`,
-        action: "导出",
-        run: () => startJob("render"),
-      });
-    } else {
-      startJob("render");
-    }
-  };
-
-  const update = (fn: (s: Storyboard) => Storyboard) => {
+  const update = (fn: (s: EpisodeSettings) => EpisodeSettings) => {
     setDraft((s) => (s ? fn(s) : s));
     markDirty(true);
   };
@@ -216,14 +220,21 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     if (!draft) {
       return;
     }
+    const pictureChanged =
+      detail.hasImage && (draft.prompt !== saved?.prompt || draft.imageStyle !== saved?.imageStyle);
     setSaving(true);
     setNotice(null);
     try {
-      await request(`/api/episodes/${id}/storyboard`, "PUT", { storyboard: draft });
+      await request(`/api/episodes/${id}/episode`, "PUT", { episode: draft });
       markDirty(false);
       await load();
       onChanged();
-      setNotice({ tone: "ok", text: "已保存，正在更新配音和时间线（台词没改的话几秒就好）" });
+      setNotice({
+        tone: "ok",
+        text:
+          "已保存，正在更新配音和时间线（声音没改的话几秒就好）。" +
+          (pictureChanged ? "画面描述或画风改了，点「重画」才会用上。" : ""),
+      });
     } catch (e) {
       setNotice({ tone: "error", text: errorText(e) });
     } finally {
@@ -253,94 +264,51 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     switch (detail.stage) {
       case "script":
         return (
-          <StepCard tag="下一步" title="写分镜">
+          <StepCard tag="下一步" title="AI 准备">
             <p>
-              AI 会纠正容易读错的字、按内容推荐画风、设计反复出现的人物，再把文案分成一个个画面，写好每个画面的出图提示词。通常 1–3
-              分钟，花费几分钱。
+              AI 会纠正容易读错的字和数字，按文案内容设计一张竖版画面（画风和画面描述），再配好音。通常 1 分钟左右，花费几分钱。
             </p>
-            <div className="my-1">
-              <StoryboardOptionsForm value={options} onChange={setOptions} disabled={locked} />
-            </div>
             <Actions>
-              <Button
-                variant="primary"
-                disabled={jobsBlocked || !detail.hasScript}
-                onClick={() => startJob("storyboard", options)}
-              >
+              <Button variant="primary" disabled={jobsBlocked || !detail.hasScript} onClick={() => startJob("prepare")}>
                 <Sparkles />
-                AI 写分镜
+                AI 准备
               </Button>
-              <Button disabled={jobsBlocked || !detail.hasScript} onClick={() => setDialog({ kind: "make" })}>
+              <Button disabled={jobsBlocked || !detail.hasScript} onClick={make}>
                 <Zap />
                 一键生成视频
               </Button>
-              <Button variant="link" disabled={jobsBlocked || !detail.hasScript} onClick={() => startJob("draft", options)}>
-                不用 AI，按配音时长自动分组
-              </Button>
+              {!detail.timeline ? (
+                <Button variant="link" disabled={jobsBlocked || !detail.hasScript} onClick={() => startJob("voice")}>
+                  不用 AI，先配音（画面描述自己写）
+                </Button>
+              ) : null}
             </Actions>
             {unsavedHint}
             {ready && !ready.llm ? (
               <Alert tone="warn">
-                还没有填写大模型设置，AI 写分镜之前先 <SettingsLink />
+                还没有填写大模型设置，AI 准备之前先 <SettingsLink />
               </Alert>
             ) : null}
             {pastExport}
           </StepCard>
         );
-      case "draft":
-        return (
-          <StepCard tag="下一步" title="补全分镜">
-            <p>
-              现在的分镜是按配音时长自动分组的草稿，还没有出图提示词{detail.hasStyle ? "" : "和画风"}
-              。点下面让 AI 自动补全分镜和画面描述（会覆盖草稿）。
-            </p>
-            <Actions>
-              <Button variant="primary" disabled={jobsBlocked} onClick={() => startJob("storyboard", savedOptions)}>
-                <Sparkles />
-                AI 写分镜
-              </Button>
-            </Actions>
-            {unsavedHint}
-            {pastExport}
-          </StepCard>
-        );
-      case "images":
+      case "image":
         return (
           <StepCard tag="下一步" title="出图">
             <p>
-              {have ? `已有 ${have}/${need} 张图。` : `一共要画 ${need} 张图。`}
-              不满意的图可以直接点画面上的「重画」，或在「整体设置」里换个画风后全部重画。
+              画面描述已经写好，可以在下面的「画面」里修改。出 1 张 1152×2048 的竖图{price ? `，${price}` : ""}，通常 10–30
+              秒。也可以自己画好竖图，存成 <code>public/episodes/{id}/image.jpg</code>。
             </p>
-            {!detail.hasStyle ? (
-              <Alert tone="warn">
-                还没有画风，出图前先
-                <Button variant="link" disabled={jobsBlocked} onClick={() => startJob("style")}>
-                  让 AI 推荐画风
-                </Button>
-                ，或者在下面的「整体设置」里自己填写。
-              </Alert>
-            ) : null}
             {ready && !ready.image ? (
               <Alert tone="warn">
                 {ready.imageError} <SettingsLink />
               </Alert>
             ) : null}
             <Actions>
-              <Button
-                variant="primary"
-                disabled={jobsBlocked}
-                onClick={() =>
-                  openImages({ mode: "missing", title: have ? `生成缺少的 ${missing} 张图` : `生成全部 ${need} 张图` })
-                }
-              >
+              <Button variant="primary" disabled={jobsBlocked || !ready?.image} onClick={() => startJob("image")}>
                 <ImagePlus />
-                {have ? `生成缺少的 ${missing} 张` : `生成全部 ${need} 张`}
+                出图
               </Button>
-              {have ? (
-                <Button variant="link" disabled={jobsBlocked} onClick={render}>
-                  先导出看看（缺的图用相邻画面代替）
-                </Button>
-              ) : null}
             </Actions>
             {unsavedHint}
             {pastExport}
@@ -348,17 +316,19 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
         );
       case "ready":
         return (
-          <StepCard tag="下一步" title="导出视频">
+          <StepCard tag="下一步" title="导出">
             <p>
               {detail.video?.stale
-                ? "导出之后又改过分镜或图片，重新导出才会更新成片。"
-                : "图片都齐了。先在右边预览一遍，满意后导出 MP4 和封面。"}
-              {detail.duration ? ` 视频时长 ${formatDuration(detail.duration)}，导出大约要几分钟。` : ""}
+                ? "导出之后又改过配音、字幕或画面，重新导出才会更新成片。"
+                : "画面和配音都好了。先在右边预览一遍，满意后导出视频、纯音频和封面。"}
+              {detail.duration
+                ? ` 视频时长 ${formatDuration(detail.duration)}，导出大约 ${exportMinutes(detail.duration)} 分钟。`
+                : ""}
             </p>
             <Actions>
-              <Button variant="primary" disabled={jobsBlocked} onClick={render}>
+              <Button variant="primary" disabled={jobsBlocked} onClick={() => startJob("render")}>
                 <Clapperboard />
-                {detail.video ? "重新导出视频" : "导出视频"}
+                {detail.video ? "重新导出" : "导出"}
               </Button>
             </Actions>
             {unsavedHint}
@@ -366,40 +336,39 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
           </StepCard>
         );
       case "done": {
-        const { video, cover } = detail;
+        const { video, covers } = detail;
         return (
-          <StepCard tag="已完成" tone="ok" title="成片和封面都已导出">
-            <div className="flex flex-wrap items-start gap-4">
-              {cover ? (
+          <StepCard tag="已完成" tone="ok" title="视频、纯音频和封面都已导出">
+            <div className="flex flex-wrap items-end gap-3">
+              {covers.map((c) => (
                 <button
+                  key={c.name}
                   type="button"
-                  className="w-40 flex-none cursor-zoom-in overflow-hidden rounded-base border-2 border-ink shadow-brutal-sm"
+                  className="w-24 flex-none cursor-zoom-in overflow-hidden rounded-base border-2 border-ink shadow-brutal-sm"
                   title="看大图"
-                  onClick={() => setDialog({ kind: "zoom", url: cover.url, alt: "封面" })}
+                  onClick={() => setDialog({ kind: "zoom", url: c.url, alt: c.name })}
                 >
-                  <img src={cover.url} alt="封面" className="block w-full" />
+                  <img src={c.url} alt={c.name} className="block w-full" />
                 </button>
+              ))}
+            </div>
+            <p>
+              之后修改了文案、配音或画面，再导出一次就行。
+              {video ? (
+                <span className="mt-1 block text-label text-muted">
+                  视频 {formatSize(video.size)} · 导出于 {formatTime(video.mtime)}
+                </span>
               ) : null}
-              <div className="flex min-w-0 flex-1 flex-col gap-3">
-                <p>
-                  之后修改了分镜或图片，再导出一次就行。
-                  {video ? (
-                    <span className="mt-1 block text-label text-muted">
-                      {formatSize(video.size)} · 导出于 {formatTime(video.mtime)}
-                    </span>
-                  ) : null}
-                </p>
-                <Actions>
-                  {video ? <RevealButton episode={id} /> : null}
-                  <Button disabled={jobsBlocked} onClick={render}>
-                    <RefreshCw />
-                    重新导出
-                  </Button>
-                </Actions>
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-label">
-                  <DownloadLinks detail={detail} />
-                </div>
-              </div>
+            </p>
+            <Actions>
+              {video ? <RevealButton episode={id} /> : null}
+              <Button disabled={jobsBlocked} onClick={() => startJob("render")}>
+                <RefreshCw />
+                重新导出
+              </Button>
+            </Actions>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-label">
+              <DownloadLinks detail={detail} />
             </div>
           </StepCard>
         );
@@ -413,7 +382,6 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
         eyebrow={
           <>
             第 {id} 集{detail.duration ? ` · ${formatDuration(detail.duration)}` : ""}
-            {need ? ` · ${need} 个画面` : ""}
           </>
         }
         title={detail.title}
@@ -449,80 +417,67 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
           ) : null}
         </Alert>
       ) : null}
-      {detail.storyboardError ? (
-        <Alert tone="error">
-          分镜文件有问题：{detail.storyboardError}。可以修好这个文件，或者按文案重写分镜。
-        </Alert>
+      {detail.episodeError ? (
+        <Alert tone="error">设置文件有问题：{detail.episodeError}。可以修好这个文件，或者点「AI 准备」重新生成。</Alert>
       ) : null}
 
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_clamp(360px,36vw,560px)]">
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_clamp(320px,30vw,440px)]">
         <div className="flex min-w-0 flex-col gap-5">
           {nextStep()}
           {saved ? (
             <div className="-mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-label">
               <span className="mr-1 font-semibold text-muted">更多操作：</span>
-              <Button variant="link" disabled={jobsBlocked} onClick={() => setDialog({ kind: "rewrite" })}>
+              <Button variant="link" disabled={jobsBlocked} onClick={reprepare}>
                 <Sparkles />
-                AI 重写分镜
+                AI 重新准备
               </Button>
-              <Button variant="link" disabled={jobsBlocked} onClick={restyle}>
+              <Button variant="link" disabled={jobsBlocked} onClick={redesign}>
                 <Palette />
-                AI 重新推荐画风
+                AI 重新设计画面
               </Button>
-              {have ? (
-                <Button variant="link" disabled={jobsBlocked} onClick={() => openImages({ mode: "all", title: "全部重画" })}>
-                  <RefreshCw />
-                  全部重画
-                </Button>
-              ) : null}
               <Button variant="link" disabled={jobsBlocked} onClick={() => startJob("voice")}>
                 <AudioLines />
                 重新生成配音和时间线
               </Button>
-              <Button variant="link" disabled={jobsBlocked} onClick={() => setDialog({ kind: "make" })}>
-                <Zap />
-                一键做完剩下的步骤
-              </Button>
+              {detail.stage !== "done" ? (
+                <Button variant="link" disabled={jobsBlocked} onClick={make}>
+                  <Zap />
+                  一键做完剩下的步骤
+                </Button>
+              ) : null}
             </div>
           ) : null}
-          {!saved ? (
-            <ScriptCard
-              detail={detail}
-              locked={locked}
-              startOpen
-              onDirty={setScriptDirty}
-              onSaved={setDetail}
-            />
-          ) : null}
-          {sb && saved ? (
+          {draft && saved ? (
             <>
-              <StoryboardSettings
-                sb={sb}
-                locked={locked}
-                defaultOpen={have === 0}
-                onUpdate={update}
-                onRestyle={restyle}
-              />
-              <SceneList
+              <PictureCard
                 detail={detail}
-                sb={sb}
+                draft={draft}
                 locked={locked}
                 jobsBlocked={jobsBlocked}
-                onRedraw={(sceneId) => openImages({ mode: "only", ids: sceneId, title: `重画 ${sceneId}` })}
-                onZoom={(url, alt) => setDialog({ kind: "zoom", url, alt })}
+                canDraw={Boolean(ready?.image)}
+                onUpdate={update}
+                onDraw={drawImage}
+                onZoom={(url) => setDialog({ kind: "zoom", url, alt: draft.visual || "画面" })}
               />
-              <ScriptCard
-                detail={detail}
-                locked={locked}
-                startOpen={false}
-                onDirty={setScriptDirty}
-                onSaved={(d) => {
-                  setDetail(d);
-                  setNotice({ tone: "ok", text: "文案已保存。分镜还是按原来的文案写的，要按新文案重写，点「AI 重写分镜」。" });
-                }}
-              />
+              <SoundCard draft={draft} locked={locked} onUpdate={update} />
             </>
           ) : null}
+          <ScriptCard
+            detail={detail}
+            locked={locked}
+            startOpen={!saved}
+            onDirty={setScriptDirty}
+            onSaved={(d) => {
+              setDetail(d);
+              onChanged();
+              setNotice({
+                tone: "ok",
+                text: d.hasEpisode
+                  ? "文案已保存，正在重新配音（只合成改过的句子）。画面不会变，想按新文案重新设计画面，点「AI 重新设计画面」。"
+                  : "文案已保存。",
+              });
+            }}
+          />
         </div>
 
         {/* 单栏时任务进度和预览放在最上面，不用滚到底才看得到；右侧留出投影的位置 */}
@@ -538,22 +493,33 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
             />
           ) : null}
           <Card className="flex flex-col gap-3 p-4">
-            <CardTitle className="mb-0"><Play />预览</CardTitle>
+            <CardTitle className="mb-0">
+              <Play />
+              预览
+            </CardTitle>
             {detail.timeline && detail.timelineVersion ? (
               <Suspense fallback={<p className="text-muted">加载播放器…</p>}>
                 <Preview episode={id} timeline={detail.timeline} version={detail.timelineVersion} />
               </Suspense>
             ) : (
-              <p className="text-muted">写好分镜后可以在这里预览，还没出图的画面先空着。</p>
+              <p className="text-muted">配好音后可以在这里预览，还没出图时先用深色背景。</p>
             )}
             {dirty ? <Hint>预览的是保存前的版本，保存后会自动更新。</Hint> : null}
+            {detail.timeline ? (
+              <Hint>
+                成片的字幕由 ffmpeg 烧进画面，描边细节和这里略有差别。
+              </Hint>
+            ) : null}
           </Card>
+          {detail.timeline?.chapters.length ? (
+            <ChaptersCard chapters={detail.timeline.chapters} />
+          ) : null}
         </aside>
       </div>
 
       {dirty ? (
         <div className="fixed right-0 bottom-0 left-0 z-20 flex flex-wrap items-center gap-3 border-t-2 border-ink bg-main px-4 py-3 md:left-sidebar md:px-8">
-          <span className="font-semibold">有未保存的修改。保存后会更新配音和时间线（改了音色或语速才会重新配音）。</span>
+          <span className="font-semibold">有未保存的修改。保存后会更新配音和时间线（改了声音才会重新配音）。</span>
           <span className="flex-1" />
           <Button disabled={saving} onClick={discard}>
             <Undo2 />
@@ -566,14 +532,6 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
         </div>
       ) : null}
 
-      {dialog?.kind === "images" ? (
-        <ImagesDialog
-          episode={id}
-          req={dialog.request}
-          onClose={() => setDialog(null)}
-          onStart={(opts) => startJob("images", opts)}
-        />
-      ) : null}
       {dialog?.kind === "confirm" ? (
         <Dialog
           title={dialog.title}
@@ -590,22 +548,248 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
           <p>{dialog.body}</p>
         </Dialog>
       ) : null}
-      {dialog?.kind === "make" ? (
-        <MakeDialog
-          hasStoryboard={Boolean(saved)}
-          onClose={() => setDialog(null)}
-          onStart={(opts) => startJob("make", { ...options, ...opts })}
-        />
-      ) : null}
-      {dialog?.kind === "rewrite" ? (
-        <RewriteDialog
-          initial={savedOptions}
-          onClose={() => setDialog(null)}
-          onStart={(opts) => startJob("storyboard", opts)}
-        />
-      ) : null}
       {dialog?.kind === "zoom" ? <Lightbox url={dialog.url} alt={dialog.alt} onClose={() => setDialog(null)} /> : null}
     </Page>
+  );
+};
+
+type Update = (fn: (s: EpisodeSettings) => EpisodeSettings) => void;
+
+/** 画面：图片 + 画面说明、画面描述、画风 */
+const PictureCard: React.FC<{
+  detail: EpisodeDetail;
+  draft: EpisodeSettings;
+  locked: boolean;
+  jobsBlocked: boolean;
+  canDraw: boolean;
+  onUpdate: Update;
+  onDraw: () => void;
+  onZoom: (url: string) => void;
+}> = ({ detail, draft, locked, jobsBlocked, canDraw, onUpdate, onDraw, onZoom }) => {
+  const changed =
+    detail.hasImage && (draft.prompt !== detail.episode?.prompt || draft.imageStyle !== detail.episode?.imageStyle);
+  return (
+    <Card className="flex flex-col gap-4">
+      <CardTitle className="mb-0">
+        <ImageDown />
+        画面
+      </CardTitle>
+      <div className="grid gap-4 sm:grid-cols-[150px_minmax(0,1fr)]">
+        <div className="flex flex-col gap-2.5">
+          <button
+            type="button"
+            className="aspect-[9/16] w-full cursor-zoom-in overflow-hidden rounded-base border-2 border-ink bg-[repeating-linear-gradient(135deg,var(--color-paper)_0_10px,var(--color-paper-deep)_10px_20px)] text-xs font-semibold text-muted disabled:cursor-default max-sm:w-32"
+            disabled={!detail.image}
+            onClick={() => detail.image && onZoom(detail.image)}
+          >
+            {detail.image ? (
+              <img src={detail.image} alt={draft.visual || "画面"} className="size-full object-cover" />
+            ) : (
+              <span className="flex flex-col items-center gap-1 px-1">
+                <ImageOff className="size-5" />
+                还没有画面
+              </span>
+            )}
+          </button>
+          <Button
+            size="sm"
+            variant={detail.hasImage ? "default" : "primary"}
+            disabled={jobsBlocked || !canDraw || !(draft.prompt ?? "").trim()}
+            title={jobsBlocked ? "有未保存的修改或任务在运行" : undefined}
+            onClick={onDraw}
+          >
+            {detail.hasImage ? <RefreshCw /> : <ImagePlus />}
+            {detail.hasImage ? "重画" : "出图"}
+          </Button>
+        </div>
+        <div className="flex min-w-0 flex-col gap-3.5">
+          <Field label="画面说明" hint="只给自己看，不影响出图" hintInline>
+            <Input
+              value={draft.visual ?? ""}
+              disabled={locked}
+              maxLength={30}
+              onChange={(e) => onUpdate((s) => ({ ...s, visual: e.target.value }))}
+            />
+          </Field>
+          <Field label="画面描述" hint="画什么：主体、场景、时代细节、光线氛围。不写画风和比例">
+            <Textarea
+              rows={4}
+              value={draft.prompt ?? ""}
+              disabled={locked}
+              placeholder="例如：战国时期赵国的宫殿前，蔺相如手捧和氏璧站在台阶上，远处是巍峨的城墙，夕阳斜照……"
+              onChange={(e) => onUpdate((s) => ({ ...s, prompt: e.target.value }))}
+            />
+          </Field>
+          <Field label="画风" hint="怎么画：媒介、笔触、色调、光线。会拼在画面描述后面，末尾那段通用要求（不要文字、边框）不要删">
+            <Textarea
+              rows={3}
+              value={draft.imageStyle ?? ""}
+              disabled={locked}
+              onChange={(e) => onUpdate((s) => ({ ...s, imageStyle: e.target.value }))}
+            />
+          </Field>
+          {changed ? <Hint className="font-semibold text-warn-ink">改了画面描述或画风，保存后点「重画」才会用上。</Hint> : null}
+        </div>
+      </div>
+    </Card>
+  );
+};
+
+/** 配音：音色语速、停顿、氛围声、读音纠正 */
+const SoundCard: React.FC<{ draft: EpisodeSettings; locked: boolean; onUpdate: Update }> = ({
+  draft,
+  locked,
+  onUpdate,
+}) => {
+  const pauses = draft.pauses ?? {};
+  const pace =
+    PACES.find((p) => (["line", "paragraph", "chapter"] as const).every((k) => (pauses[k] ?? -1) === p.pauses[k]))
+      ?.value ?? "custom";
+  const paceOptions = PACES.map((p) => ({ value: p.value, label: p.label }));
+  if (pace === "custom") {
+    paceOptions.push({ value: "custom", label: "自定义" });
+  }
+  return (
+    <Card>
+      <Disclosure title="配音" meta="音色、语速、停顿、氛围声、读音">
+        <div className="flex flex-col gap-4">
+          <VoicePicker
+            voice={draft.voice ?? DEFAULT_OPTIONS.voice}
+            rate={draft.rate ?? DEFAULT_OPTIONS.rate}
+            disabled={locked}
+            onChange={(voice, rate) => onUpdate((s) => ({ ...s, voice, rate }))}
+          />
+          <div className="flex flex-col gap-1.5">
+            <span className="text-label font-extrabold">停顿</span>
+            <Segmented
+              label="停顿"
+              value={pace}
+              disabled={locked}
+              options={paceOptions}
+              onChange={(v) => {
+                const preset = PACES.find((p) => p.value === v);
+                if (preset) {
+                  onUpdate((s) => ({ ...s, pauses: { ...s.pauses, ...preset.pauses } }));
+                }
+              }}
+            />
+            <Hint>句子、段落、章节之间停多久。</Hint>
+          </div>
+          <AmbienceFields
+            ambience={draft.ambience ?? null}
+            disabled={locked}
+            onChange={(ambience) => onUpdate((s) => ({ ...s, ambience }))}
+          />
+          <PronunciationEditor
+            value={draft.pronunciation ?? {}}
+            locked={locked}
+            onChange={(pronunciation) => onUpdate((s) => ({ ...s, pronunciation }))}
+          />
+          <Hint>改了音色、语速或读音，保存后会重新配音（免费，句子多时要一两分钟）；只改停顿和氛围声几秒就好。</Hint>
+        </div>
+      </Disclosure>
+    </Card>
+  );
+};
+
+/** 读音纠正：原文 → 配音时念的字，字幕仍显示原文 */
+const PronunciationEditor: React.FC<{
+  value: Record<string, string>;
+  locked: boolean;
+  onChange: (value: Record<string, string>) => void;
+}> = ({ value, locked, onChange }) => {
+  // 编辑时用数组，允许暂时有空行和重复的原文；保存时只留填完整的
+  const [rows, setRows] = useState(() => Object.entries(value));
+  const external = useRef(value);
+  useEffect(() => {
+    if (!sameJson(external.current, value)) {
+      external.current = value;
+      setRows(Object.entries(value));
+    }
+  }, [value]);
+  const commit = (next: [string, string][]) => {
+    setRows(next);
+    const obj = Object.fromEntries(next.filter(([k, v]) => k.trim() && v.trim()).map(([k, v]) => [k.trim(), v.trim()]));
+    external.current = obj;
+    onChange(obj);
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-label font-extrabold">读音纠正</span>
+      {rows.map(([word, say], i) => (
+        <div key={i} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2">
+          <Input
+            aria-label="原文"
+            value={word}
+            placeholder="原文，如 单于"
+            disabled={locked}
+            onChange={(e) => commit(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))}
+          />
+          <Input
+            aria-label="念法"
+            value={say}
+            placeholder="念法，如 蝉于"
+            disabled={locked}
+            onChange={(e) => commit(rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))}
+          />
+          <Button size="sm" disabled={locked} title="删除" onClick={() => commit(rows.filter((_, j) => j !== i))}>
+            <Trash2 />
+          </Button>
+        </div>
+      ))}
+      <div>
+        <Button size="sm" disabled={locked} onClick={() => setRows([...rows, ["", ""]])}>
+          <Plus />
+          添加一条
+        </Button>
+      </div>
+      <Hint>念法用同音字或汉字写出来，例如「221年」念「二百二十一年」。字幕仍显示原文。</Hint>
+    </div>
+  );
+};
+
+/** 章节时间戳：复制到 B 站、YouTube 的简介里，播放进度条上就能按章节跳转 */
+const stamp = (t: number) => {
+  const s = Math.round(t);
+  const mm = String(Math.floor(s / 60) % 60).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${mm}:${ss}` : `${mm}:${ss}`;
+};
+
+const chapterText = (chapters: Chapter[]) => {
+  // 平台要求第一个时间戳是 00:00：开场前面没有章节标题时补一个「开场」
+  const list = chapters[0].start > 5 ? [{ title: "开场", start: 0 }, ...chapters] : [{ ...chapters[0], start: 0 }, ...chapters.slice(1)];
+  return list.map((c) => `${stamp(c.start)} ${c.title}`).join("\n");
+};
+
+const ChaptersCard: React.FC<{ chapters: Chapter[] }> = ({ chapters }) => {
+  const [copied, setCopied] = useState(false);
+  const text = chapterText(chapters);
+  return (
+    <Card className="flex flex-col gap-3 p-4">
+      <CardTitle className="mb-0">
+        <ListOrdered />
+        章节时间戳
+      </CardTitle>
+      <pre className="max-h-60 overflow-y-auto rounded-base border-2 border-ink bg-paper p-2.5 font-mono text-xs leading-relaxed">
+        {text}
+      </pre>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          onClick={() =>
+            navigator.clipboard.writeText(text).then(() => {
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            })
+          }
+        >
+          {copied ? <Check /> : <Copy />}
+          {copied ? "已复制" : "复制"}
+        </Button>
+        <Hint>贴到视频简介里，B 站、YouTube 的进度条上就能按章节跳转。</Hint>
+      </div>
+    </Card>
   );
 };
 
@@ -697,7 +881,10 @@ const ScriptCard: React.FC<{
   if (startOpen) {
     return (
       <Card>
-        <CardTitle><FileText />文案</CardTitle>
+        <CardTitle>
+          <FileText />
+          文案
+        </CardTitle>
         {detail.script ? form : <Alert tone="warn">找不到这一集的文案文件（texts/{detail.id}.标题.md）。</Alert>}
       </Card>
     );
@@ -706,14 +893,12 @@ const ScriptCard: React.FC<{
     <Card>
       <Disclosure title="文案" meta={detail.script?.name ?? "没有找到文案文件"}>
         <div className="flex flex-col gap-3">
-          <Hint>
-            修改文案保存后，点「AI 重写分镜」即可按新文案重新生成分镜、配音和画面。
-          </Hint>
+          <Hint>修改文案保存后会自动重新配音，只合成改过的句子。</Hint>
           {editing ? (
             form
           ) : (
             <>
-              <pre className="max-h-103 overflow-y-auto rounded-base border-2 border-ink bg-paper p-3 font-sans text-sm leading-[1.8]">
+              <pre className="max-h-103 overflow-y-auto rounded-base border-2 border-ink bg-paper p-3 font-sans text-sm leading-[1.8] whitespace-pre-wrap">
                 {originalText}
               </pre>
               <div>
@@ -730,24 +915,34 @@ const ScriptCard: React.FC<{
   );
 };
 
-/** 下载成片、封面和字幕的文字链接 */
+/** 下载视频、纯音频、封面和字幕的文字链接 */
 const DownloadLinks: React.FC<{ detail: EpisodeDetail }> = ({ detail }) => {
-  const { video, cover } = detail;
+  const { video, audio, covers } = detail;
   if (!video) {
     return null;
   }
+  const coverNames: Record<string, string> = { "-cover.jpg": "封面", "-cover-3x4.jpg": "封面 3:4", "-cover-1x1.jpg": "封面 1:1" };
   return (
     <>
       <a className={buttonClass({ variant: "link" })} href={downloadUrl(video.url, `${detail.title}.mp4`)}>
         <Download />
-        下载视频
+        视频
       </a>
-      {cover ? (
-        <a className={buttonClass({ variant: "link" })} href={downloadUrl(cover.url, `${detail.title}-封面.jpg`)}>
-          <ImageDown />
-          下载封面
+      {audio ? (
+        <a className={buttonClass({ variant: "link" })} href={downloadUrl(audio.url, `${detail.title}.m4a`)}>
+          <Music />
+          纯音频
         </a>
       ) : null}
+      {covers.map((c) => {
+        const label = coverNames[c.name.slice(detail.id.length)] ?? c.name;
+        return (
+          <a key={c.name} className={buttonClass({ variant: "link" })} href={downloadUrl(c.url, `${detail.title}-${label}.jpg`)}>
+            <ImageDown />
+            {label}
+          </a>
+        );
+      })}
       {detail.timeline ? (
         <a
           className={buttonClass({ variant: "link" })}
@@ -780,203 +975,5 @@ const RevealButton: React.FC<{ episode: string; link?: boolean }> = ({ episode, 
       </Button>
       {error ? <span className="text-xs text-danger-ink">{error}</span> : null}
     </span>
-  );
-};
-
-const ImagesDialog: React.FC<{
-  episode: string;
-  req: ImagesRequest;
-  onClose: () => void;
-  onStart: (opts: Record<string, unknown>) => void;
-}> = ({ episode, req, onClose, onStart }) => {
-  const [refs, setRefs] = useState(false);
-  const [estimate, setEstimate] = useState<Estimate | null>(null);
-  const [error, setError] = useState<{ text: string; code: string } | null>(null);
-  const [maxCost, setMaxCost] = useState<number | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    setEstimate(null);
-    setError(null);
-    const query = new URLSearchParams({ mode: req.mode });
-    if (req.ids) {
-      query.set("ids", req.ids);
-    }
-    if (refs) {
-      query.set("refs", "1");
-    }
-    request<Estimate>(`/api/episodes/${episode}/estimate?${query}`)
-      .then((e) => {
-        if (!cancelled) {
-          setEstimate(e);
-          setMaxCost((m) => m ?? Math.max(20, Math.ceil(e.cost * 1.5)));
-        }
-      })
-      .catch((e) => {
-        if (!cancelled) {
-          setError({ text: errorText(e), code: errorCode(e) });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [episode, req, refs]);
-
-  return (
-    <Dialog
-      title={req.title}
-      onClose={onClose}
-      actions={
-        <>
-          <Button onClick={onClose} disabled={submitting}>取消</Button>
-          <Button
-            variant="primary"
-            disabled={submitting || !estimate || estimate.count === 0}
-            onClick={() => {
-              setSubmitting(true);
-              onStart({ mode: req.mode, ids: req.ids, refs, maxCost: maxCost ?? 20 });
-            }}
-          >
-            {submitting ? <Spinner /> : <ImagePlus />}
-            开始出图
-          </Button>
-        </>
-      }
-    >
-      {error ? (
-        <Alert tone="error">
-          {error.text}
-          {error.code === "settings" ? (
-            <>
-              {" "}
-              <SettingsLink onClick={onClose} />
-            </>
-          ) : null}
-        </Alert>
-      ) : !estimate ? (
-        <p className="text-muted">正在估算费用…</p>
-      ) : estimate.count === 0 ? (
-        <p>没有需要生成的图片：已有图片的分镜会跳过，要重画某一张，点那个画面上的「重画」。</p>
-      ) : (
-        <div className="flex flex-col gap-3.5">
-          <p>
-            用 <strong>{estimate.provider}</strong> 生成 {estimate.count} 张图（{estimate.ids.slice(0, 8).join("、")}
-            {estimate.ids.length > 8 ? " 等" : ""}）
-            {estimate.sheets.length ? `，先画 ${estimate.sheets.length} 张角色定妆图（${estimate.sheets.join("、")}）` : ""}
-            {estimate.refs ? `，共带 ${estimate.refs} 张参考图` : ""}。
-          </p>
-          <div className="rounded-base border-2 border-ink bg-main-soft px-3.5 py-2.5">
-            {estimate.priceKnown ? (
-              <p>
-                预计约{" "}
-                <strong className="mx-0.5 inline-block rounded-sm bg-main px-1.5 text-2xl font-black">
-                  {estimate.cost.toFixed(2)}
-                </strong>{" "}
-                元
-              </p>
-            ) : (
-              <p className="font-semibold">这个模型不在内置价格表里，没法预估费用</p>
-            )}
-            <p className="text-xs text-muted">参考价，以平台账单为准；审核没通过或失败的不收费</p>
-          </div>
-          {estimate.refsSupported ? (
-            <Checkbox checked={refs} onChange={setRefs}>
-              带参考图：先给角色画定妆图，人物前后更一致，费用会多一些
-            </Checkbox>
-          ) : null}
-          <CostLimit
-            label="费用上限"
-            value={maxCost ?? 20}
-            onChange={setMaxCost}
-            note="（预计超过就不出图，不会花钱）"
-          />
-          <Hint>每张图通常 10–20 秒，同时画 2 张。被内容审核拦下的图，会让大模型改写提示词再试一次。</Hint>
-        </div>
-      )}
-    </Dialog>
-  );
-};
-
-const MakeDialog: React.FC<{
-  hasStoryboard: boolean;
-  onClose: () => void;
-  onStart: (opts: Record<string, unknown>) => void;
-}> = ({ hasStoryboard, onClose, onStart }) => {
-  const [maxCost, setMaxCost] = useState(20);
-  const [refs, setRefs] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  return (
-    <Dialog
-      title="一键生成视频"
-      onClose={onClose}
-      actions={
-        <>
-          <Button onClick={onClose} disabled={submitting}>取消</Button>
-          <Button
-            variant="primary"
-            disabled={submitting}
-            onClick={() => {
-              setSubmitting(true);
-              onStart({ maxCost, refs });
-            }}
-          >
-            {submitting ? <Spinner /> : <Zap />}
-            开始
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-3.5">
-        <p>
-          依次完成：{hasStoryboard ? "" : "AI 写分镜 → "}配音 → 生成缺少的图片 → 导出视频和封面，中途不需要操作
-          {hasStoryboard ? "，已经做好的步骤会跳过" : ""}。
-        </p>
-        <CostLimit label="出图费用上限" value={maxCost} onChange={setMaxCost} note="（预计超过就不出图，不会花钱）" />
-        <Checkbox checked={refs} onChange={setRefs}>
-          带参考图：先给角色画定妆图，人物前后更一致，费用会多一些
-        </Checkbox>
-        <Hint>导出时间随视频时长增长（10–20 分钟约需 10–30 分钟）。没画成的图先用相邻画面代替，结束后可以单独重画。</Hint>
-      </div>
-    </Dialog>
-  );
-};
-
-const RewriteDialog: React.FC<{
-  initial: StoryboardOptions;
-  onClose: () => void;
-  onStart: (opts: StoryboardOptions) => void;
-}> = ({ initial, onClose, onStart }) => {
-  const [opts, setOpts] = useState(initial);
-  const [submitting, setSubmitting] = useState(false);
-  return (
-    <Dialog
-      title="AI 重写分镜"
-      onClose={onClose}
-      actions={
-        <>
-          <Button onClick={onClose} disabled={submitting}>取消</Button>
-          <Button
-            variant="primary"
-            disabled={submitting}
-            onClick={() => {
-              setSubmitting(true);
-              onStart(opts);
-            }}
-          >
-            {submitting ? <Spinner /> : <Sparkles />}
-            重写分镜
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-4">
-        <Alert tone="warn">
-          会按文案从头写分镜：画风、角色表、读音和每个画面都会重写，网页上改过的内容会被覆盖（旧分镜备份为
-          storyboard.bak.json）。分镜编号会重排，已有的图片可能对不上，需要重画。
-        </Alert>
-        <StoryboardOptionsForm value={opts} onChange={setOpts} compact />
-      </div>
-    </Dialog>
   );
 };

@@ -1,28 +1,20 @@
 import type { Timeline } from "../../src/types";
 
-/** storyboard.json 里的一个分镜（章节卡的 type 是 chapter） */
-export type Scene = {
-  id: string;
-  type?: "chapter";
-  imageFrom?: string;
-  kicker?: string;
-  title?: string;
-  hold?: number;
-  visual?: string;
-  prompt?: string;
-  cast?: string[];
-  lines: string[];
-};
+export type Ambience = { noise: "brown" | "pink"; level: number } | null;
 
-/** storyboard.json；网页只改认识的字段，其余原样保存 */
-export type Storyboard = {
-  title?: string;
-  subtitle?: string;
-  fps?: number;
+export type Pauses = { start?: number; line?: number; paragraph?: number; chapter?: number; end?: number };
+
+/** public/episodes/<集数>/episode.json；网页只改认识的字段，其余原样保存 */
+export type EpisodeSettings = {
   voice?: string;
   rate?: string;
+  pauses?: Pauses;
+  pronunciation?: Record<string, string>;
+  ambience?: Ambience;
   imageStyle?: string;
-  scenes: Scene[];
+  visual?: string;
+  prompt?: string;
+  negativePrompt?: string;
   [key: string]: unknown;
 };
 
@@ -44,9 +36,9 @@ export type Job = {
 
 export type JobLog = Job & { lines: string[]; offset: number; truncated: boolean };
 
-export type Stage = "script" | "draft" | "images" | "ready" | "done";
+export type Stage = "script" | "image" | "ready" | "done";
 
-type OutFile = { name: string; url: string; size: number; mtime: number; stale?: boolean };
+export type OutFile = { name: string; url: string; size: number; mtime: number; stale?: boolean };
 
 export type EpisodeSummary = {
   id: string;
@@ -54,37 +46,41 @@ export type EpisodeSummary = {
   subtitle: string;
   stage: Stage;
   hasScript: boolean;
-  hasStoryboard: boolean;
-  storyboardError: string;
-  draft: boolean;
-  hasStyle: boolean;
-  imageCount: { need: number; have: number };
+  hasEpisode: boolean;
+  episodeError: string;
+  /** 已经有画面提示词 */
+  prepared: boolean;
+  hasImage: boolean;
   duration: number | null;
   video: OutFile | null;
-  cover: OutFile | null;
+  audio: OutFile | null;
+  /** 导出的封面：9:16、3:4、1:1，有几张算几张 */
+  covers: OutFile[];
   job: Job | null;
 };
 
-export type SceneImage = { url: string };
-
 export type EpisodeDetail = EpisodeSummary & {
   script: { name: string; text: string } | null;
-  storyboard: Storyboard | null;
-  sceneImages: Record<string, SceneImage>;
+  episode: EpisodeSettings | null;
+  /** 画面图片的网址 */
+  image: string | null;
   timeline: Timeline | null;
   timelineVersion: string | null;
-  durations: Record<string, number>;
-  /** 网页上最近一次选的新写分镜选项；没有就是 null */
-  options: StoryboardOptions | null;
 };
 
-export type Ready = { llm: boolean; image: string | null; imageError: string; ffmpeg: boolean };
+export type Ready = {
+  llm: boolean;
+  image: string | null;
+  imagePrice: number | null;
+  imageError: string;
+  ffmpeg: boolean;
+};
 
 export type EpisodeList = { episodes: EpisodeSummary[]; ready: Ready };
 
 type SettingValue = { set: boolean; override: boolean; value?: string; hint?: string };
 
-export type ModelInfo = { id: string; price: number | null; refs: number; refPrice: number; refFree: number };
+export type ModelInfo = { id: string; price: number | null };
 
 export type Settings = {
   values: Record<string, SettingValue>;
@@ -94,21 +90,11 @@ export type Settings = {
   dataDir: { path: string; custom: boolean; pending: string | null };
 };
 
-export type Estimate = {
-  count: number;
-  ids: string[];
-  sheets: string[];
-  refs: number;
-  cost: number;
-  priceKnown: boolean;
-  provider: string;
-  refsSupported: boolean;
-};
-
-export type StoryboardOptions = {
+/** 新建视频时选的声音设置 */
+export type SoundOptions = {
   voice: string;
   rate: string;
-  images: number | null;
+  ambience: Ambience;
 };
 
 export class RequestError extends Error {
@@ -147,13 +133,19 @@ export const errorCode = (err: unknown) => (err instanceof RequestError ? err.co
 
 export const isActive = (job: Job | null | undefined) => job?.status === "queued" || job?.status === "running";
 
+/** 时长：1:05、1:02:03 */
 export const formatDuration = (seconds: number) => {
   const s = Math.round(seconds);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  const mm = String(Math.floor(s / 60) % 60).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${mm}:${ss}` : `${Math.floor(s / 60)}:${ss}`;
 };
 
 export const formatElapsed = (seconds: number) => {
   const s = Math.max(0, Math.floor(seconds));
+  if (s >= 3600) {
+    return `${Math.floor(s / 3600)} 小时 ${Math.floor(s / 60) % 60} 分`;
+  }
   return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
 };
 
@@ -174,7 +166,7 @@ export const speakableChars = (text: string) => text.match(/[\p{L}\p{N}]/gu)?.le
 // 用已经做好的几集校准：+5% 语速时实际约每秒 4.5 个字（含开场和章节停顿），折算成正常语速约 4.3
 const CHARS_PER_SECOND = 4.3;
 
-/** 估算配音时长。rate 是配音语速，例如 "+5%"、"-10%" */
+/** 估算配音时长。rate 是配音语速，例如 "+0%"、"-10%" */
 export const speechSeconds = (text: string, rate = "+0%") => {
   const percent = Number.parseFloat(rate) || 0;
   return speakableChars(text) / (CHARS_PER_SECOND * (1 + percent / 100));

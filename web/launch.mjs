@@ -10,7 +10,7 @@ const WINDOWS = process.platform === "win32";
 
 const TOOLS = [
   { key: "uv", name: "uv", use: "后台和各个脚本都靠它运行", checks: ["uv --version"] },
-  { key: "ffmpeg", name: "FFmpeg", use: "配音、出图和导出都要用到", checks: ["ffmpeg -version", "ffprobe -version"] },
+  { key: "ffmpeg", name: "FFmpeg", use: "配音、混音和导出都要用到", checks: ["ffmpeg -version", "ffprobe -version"] },
 ];
 
 // 能帮忙安装的包管理器，用第一个找得到的

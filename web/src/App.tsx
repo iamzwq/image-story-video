@@ -193,7 +193,7 @@ const Home: React.FC<{ list: EpisodeList | null; ready: Ready | null }> = ({ lis
       done: settingsDone,
       body: (
         <>
-          大模型负责写分镜，生图平台负责画插画。
+          大模型负责纠正读音、设计画面，生图平台负责画插画。
           {ready && !settingsDone ? (
             <>
               {" "}
@@ -205,9 +205,9 @@ const Home: React.FC<{ list: EpisodeList | null; ready: Ready | null }> = ({ lis
         </>
       ),
     },
-    { title: "新建视频", body: "粘贴文案，选好配音和图片张数。" },
-    { title: "写分镜、出图", body: "AI 把文案分成一段段画面并写好提示词，再生成插画，拼成一幅横向长卷。" },
-    { title: "预览、导出", body: "在网页里直接预览，满意后导出 MP4 和封面。" },
+    { title: "新建视频", body: "粘贴文案，选好配音。" },
+    { title: "AI 准备、出图", body: "AI 纠正读音、按内容设计一张竖版插画并配好音，再把插画画出来，每集只出 1 张图。" },
+    { title: "预览、导出", body: "在网页里直接预览，满意后导出 MP4、纯音频和封面。" },
   ];
   return (
     <Page>
@@ -220,7 +220,7 @@ const Home: React.FC<{ list: EpisodeList | null; ready: Ready | null }> = ({ lis
             </span>
           </>
         }
-        subtitle="AI 配音 + AI 插画长卷 + 字幕，自动排好时间线，导出横屏 16:9 MP4 和封面。"
+        subtitle="AI 配音 + 一张 AI 插画 + 字幕，自动排好时间线，导出竖屏 9:16 MP4、纯音频和封面。"
       />
       <Card>
         <ol className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -251,22 +251,22 @@ const Home: React.FC<{ list: EpisodeList | null; ready: Ready | null }> = ({ lis
         </div>
       </Card>
       {list?.episodes.length ? (
-        <section className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-5">
+        <section className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-5">
           {list.episodes.map((ep) => (
             <a
               key={ep.id}
               href={`#/ep/${ep.id}`}
               className="group overflow-hidden rounded-base border-2 border-ink bg-white font-normal text-ink no-underline shadow-brutal transition-[translate,box-shadow] duration-100 motion-reduce:transition-none hover:translate-x-[2px] hover:translate-y-[2px] hover:bg-white hover:shadow-brutal-sm"
             >
-              {ep.cover ? (
+              {ep.covers[0] ? (
                 <img
-                  src={ep.cover.url}
+                  src={ep.covers[0].url}
                   alt=""
                   loading="lazy"
-                  className="aspect-video w-full border-b-2 border-ink bg-ink object-cover"
+                  className="aspect-[3/4] w-full border-b-2 border-ink bg-ink object-cover"
                 />
               ) : (
-                <div className="grid aspect-video w-full place-items-center border-b-2 border-ink bg-main font-mono text-4xl font-black">
+                <div className="grid aspect-[3/4] w-full place-items-center border-b-2 border-ink bg-main font-mono text-4xl font-black">
                   {ep.id}
                 </div>
               )}

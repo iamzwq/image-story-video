@@ -1,34 +1,30 @@
 import { Audio } from "@remotion/media";
 import React from "react";
-import { AbsoluteFill, Sequence } from "remotion";
+import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { assetUrl } from "./assets";
-import { Bgm } from "./components/Bgm";
+import { Backdrop } from "./Backdrop";
 import { Captions } from "./components/Captions";
-import { Overlay } from "./components/Overlay";
-import { ScrollScenes } from "./components/ScrollScenes";
-import { Cover } from "./Cover";
 import type { StoryProps } from "./types";
 
-// 视频开头放几帧封面：1 帧观众看不到，但平台默认取第一帧当封面时就是它；改成 0 就不放
-const COVER_FRAMES = 1;
-
+// 预览用的视频：背景 + 字幕 + 音频，结尾慢慢变暗。导出时由 ffmpeg 合成同样的画面（scripts/render.py）
 export const StoryVideo: React.FC<StoryProps> = ({ episode, timeline }) => {
+  const frame = useCurrentFrame();
+  const { fps, durationInFrames } = useVideoConfig();
   if (!timeline) {
     return <AbsoluteFill style={{ backgroundColor: "#000" }} />;
   }
+  const fadeFrom = (timeline.duration - timeline.fadeOut) * fps;
+  const dark =
+    timeline.fadeOut > 0 && durationInFrames > fadeFrom
+      ? interpolate(frame, [fadeFrom, durationInFrames], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+      : 0;
 
   return (
-    <AbsoluteFill style={{ backgroundColor: "#0d0b09" }}>
-      <ScrollScenes timeline={timeline} />
-      <Overlay timeline={timeline} />
+    <AbsoluteFill style={{ backgroundColor: "#000" }}>
+      <Backdrop episode={episode} timeline={timeline} />
       <Captions captions={timeline.captions} />
-      {COVER_FRAMES > 0 ? (
-        <Sequence name="封面" durationInFrames={COVER_FRAMES}>
-          <Cover episode={episode} timeline={timeline} />
-        </Sequence>
-      ) : null}
-      <Audio src={assetUrl(timeline.audio)} name="配音" />
-      {timeline.bgm ? <Bgm src={timeline.bgm.src} volume={timeline.bgm.volume} /> : null}
+      <AbsoluteFill style={{ backgroundColor: "#000", opacity: dark }} />
+      <Audio src={assetUrl(timeline.audio)} name="配音和氛围声" />
     </AbsoluteFill>
   );
 };

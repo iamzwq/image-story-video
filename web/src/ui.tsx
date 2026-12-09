@@ -1,10 +1,10 @@
 import { ArrowRight, Volume2 } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
-import type { EpisodeSummary, StoryboardOptions } from "./api";
+import type { Ambience, EpisodeSummary } from "./api";
 import { isActive } from "./api";
-import { Badge, Button, Field, Hint, Input, Segmented, Select, Spinner } from "./components/ui";
+import { Badge, Button, Field, Hint, Segmented, Select, Spinner } from "./components/ui";
 import { cn } from "./lib/cn";
-import { RATES, rateLabel, STAGES, VOICES } from "./constants";
+import { DEFAULT_AMBIENCE, LEVELS, NOISE_NOTE, NOISES, RATES, rateLabel, STAGES, VOICES } from "./constants";
 
 /** 「去设置 →」链接 */
 export const SettingsLink: React.FC<{ onClick?: () => void }> = ({ onClick }) => (
@@ -24,13 +24,7 @@ export const StageBadge: React.FC<{ episode: EpisodeSummary }> = ({ episode }) =
     );
   }
   const stage = STAGES[episode.stage];
-  const { need, have } = episode.imageCount;
-  return (
-    <Badge tone={stage.tone}>
-      {stage.label}
-      {episode.stage === "images" ? ` ${have}/${need}` : ""}
-    </Badge>
-  );
+  return <Badge tone={stage.tone}>{stage.label}</Badge>;
 };
 
 /** 配音音色、语速，带试听。compact：放在窄栏或弹窗里时音色单独占一行 */
@@ -94,68 +88,44 @@ export const VoicePicker: React.FC<{
   );
 };
 
-/** 新写分镜时的选项：音色、语速、图片张数 */
-export const StoryboardOptionsForm: React.FC<{
-  value: StoryboardOptions;
+/** 选项里没有当前值（手改过 episode.json）时补一个，免得什么都没选中 */
+const withCurrent = (options: { value: string; label: string }[], value: string, label: string) =>
+  options.some((o) => o.value === value) ? options : [...options, { value, label }];
+
+/** 氛围声：种类和音量 */
+export const AmbienceFields: React.FC<{
+  ambience: Ambience;
   disabled?: boolean;
-  compact?: boolean;
-  onChange: (value: StoryboardOptions) => void;
-}> = ({ value, disabled, compact, onChange }) => (
-  <div className="flex flex-col gap-4">
-    <VoicePicker
-      voice={value.voice}
-      rate={value.rate}
-      disabled={disabled}
-      compact={compact}
-      onChange={(voice, rate) => onChange({ ...value, voice, rate })}
-    />
+  onChange: (ambience: Ambience) => void;
+}> = ({ ambience, disabled, onChange }) => {
+  const level = ambience?.level ?? DEFAULT_AMBIENCE.level;
+  return (
     <div className="flex flex-col gap-1.5">
-      <span className="text-label font-extrabold">图片张数</span>
-      <div className="flex flex-wrap items-center gap-2.5">
+      <span className="text-label font-extrabold">氛围声</span>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <Segmented
-          label="图片张数"
-          value={value.images === null ? "auto" : "fixed"}
+          label="氛围声"
+          value={ambience?.noise ?? "none"}
           disabled={disabled}
-          options={[
-            { value: "auto", label: "自动（约每 30 秒一张）" },
-            { value: "fixed", label: "指定张数" },
-          ]}
-          onChange={(mode) => onChange({ ...value, images: mode === "auto" ? null : (value.images ?? 10) })}
+          options={NOISES.map((n) => ({ value: n.value, label: n.label }))}
+          onChange={(v) => onChange(v === "none" ? null : { noise: v as "brown" | "pink", level })}
         />
-        {value.images !== null ? (
-          <Input
-            aria-label="图片张数"
-            className="w-24"
-            type="number"
-            min={1}
-            max={500}
-            value={value.images}
+        {ambience ? (
+          <Segmented
+            label="氛围声音量"
+            size="sm"
+            value={String(level)}
             disabled={disabled}
-            onChange={(e) => onChange({ ...value, images: Math.max(1, Number(e.target.value) || 1) })}
+            options={withCurrent(
+              LEVELS.map((l) => ({ value: String(l.value), label: l.label })),
+              String(level),
+              `${level} LU`,
+            )}
+            onChange={(v) => onChange({ ...ambience, level: Number(v) })}
           />
         ) : null}
       </div>
-      <Hint>各张图从左到右拼成一幅横向长卷，张数越多换图越勤；章节比图片多时，相邻章节会自动共用同一幅画。想先试看效果，指定 4 张左右生成一版就好</Hint>
+      <Hint>{NOISE_NOTE}</Hint>
     </div>
-  </div>
-);
-
-/** 出图费用上限输入框，单位元 */
-export const CostLimit: React.FC<{
-  value: number;
-  onChange: (value: number) => void;
-  label: string;
-  note?: React.ReactNode;
-}> = ({ value, onChange, label, note }) => (
-  <label className="flex flex-wrap items-center gap-2 font-semibold">
-    {label}
-    <Input
-      className="w-20"
-      type="number"
-      min={1}
-      value={value}
-      onChange={(e) => onChange(Math.max(1, Number(e.target.value) || 1))}
-    />
-    元{note ? <span className="font-normal text-muted">{note}</span> : null}
-  </label>
-);
+  );
+};

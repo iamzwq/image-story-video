@@ -2,17 +2,18 @@
 # requires-python = ">=3.10"
 # dependencies = ["edge-tts>=7.2"]
 # ///
-"""口播文案 → 配音 + 字幕时间轴 + 分镜时间线（供 Remotion 渲染）。
+"""口播文案 → 配音（可加氛围声）+ 字幕 + 时间线。
 
 在项目根目录运行（001 是集数编号）：
     npm run voice -- 001
 等价于：
     uv run scripts/build_episode.py 001
 
-- 第一次运行且 public/episodes/001/storyboard.json 不存在时，会读取 texts/ 里以 "001" 开头的
-  .md 文案：先逐句配音，再按配音时长自动分组，生成一份分镜草稿。
-- 之后以 storyboard.json 为准：改台词、改分镜分组、写出图提示词都改这个文件，再重新运行本命令。
+- 台词直接读 texts/ 里以 "001" 开头的 .md 文案，改了文案重新运行即可。
+- 音色、语速、停顿、读音、氛围声和画面提示词在 public/episodes/001/episode.json 里；
+  第一次运行时没有这个文件就按默认设置新建一个。
 - 配音按句缓存在 .cache/tts，只有改动过的句子才会重新合成。
+- 生成 audio.m4a（配音 + 氛围声）、captions.srt、captions.ass（导出时烧进画面）和 timeline.json。
 - .env 里设置了 DATA_DIR 时，texts/、public/episodes/、out/ 都在那个文件夹里。
 """
 from __future__ import annotations
@@ -56,29 +57,46 @@ ASSET_DIR = DATA_DIR / "public"
 EPISODES_DIR = ASSET_DIR / "episodes"
 OUT_DIR = DATA_DIR / "out"
 CACHE_DIR = ROOT / ".cache" / "tts"
-NARRATION_CACHE = ROOT / ".cache" / "narration"  # 每集的 narration.wav 是按哪些台词和停顿拼出来的
+# 每集拼好的整条配音（只有人声，几十分钟的 wav 很大，所以不放在数据目录里）和它是按什么拼出来的
+NARRATION_CACHE = ROOT / ".cache" / "narration"
 REGISTRY = ROOT / "src" / "episodes.json"
 
+EPISODE_FILE = "episode.json"
+AUDIO_FILE = "audio.m4a"
+IMAGE_STEM = "image"  # 画面图片：public/episodes/<集数>/image.jpg（也可以是 png、webp）
 SAMPLE_RATE = 24000
-DEFAULT_FPS = 24  # 缓慢移动的插画 + 字幕，24fps 观感与 30fps 几乎无差别，渲染帧数和耗时直接少 20%
+FPS = 24  # 画面是静止的，帧率只影响字幕淡入是否顺滑
 CLIP_CACHE_VERSION = 1  # 改了 trim_silence 的裁剪规则就加一，让缓存里每句配音的时长重新计算
+MIX_VERSION = 1  # 改了 mix_audio 的混音方式就加一，让 audio.m4a 重新生成
 EPISODE_RE = re.compile(r"[A-Za-z0-9-]+")
-IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
-SIZE = (1920, 1080)  # 成片固定横屏 16:9
-ASPECT_HINT = "横版16:9构图"
-DEFAULT_PAUSES = {"line": 0.35, "scene": 0.5, "chapterBefore": 0.6, "chapterAfter": 0.6, "end": 1.5}
-TARGET_LUFS = -16.0  # loudnorm 的目标；动态模式下单声道配音实际约 -18，Remotion 输出双声道后成片约 -15 LUFS
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+SIZE = (1080, 1920)  # 成片固定竖屏 9:16
+ASPECT_HINT = "竖版9:16构图"
+DEFAULT_VOICE = "zh-CN-YunxiNeural"
+DEFAULT_RATE = "+0%"
+# 停顿（秒）：start 开头、line 同一段里的两句之间、paragraph 段落之间、chapter 章节前后、end 讲完以后
+DEFAULT_PAUSES = {"start": 0.5, "line": 0.35, "paragraph": 0.6, "chapter": 1.0, "end": 1.5}
+MAX_PAUSE = 30.0
+# 氛围声由 ffmpeg 现场生成，没有版权问题：brown 棕噪（低沉，像远处的瀑布）、pink 粉噪（柔和，像细雨）
+NOISES = ("brown", "pink")
+# 打开氛围声时的默认值，level 是比人声低多少 LU；新建的一集默认不加氛围声
+DEFAULT_AMBIENCE = {"noise": "brown", "level": -18}
+AMBIENCE_LEVELS = (-40.0, -6.0)
+TARGET_LUFS = -16.0  # 人声的响度目标，和常见短视频平台的音量差不多；双声道成片的响度和它一样
 TRUE_PEAK = -3.0  # 给 AAC 编码的峰值过冲留余量，避免成片削波
-# 追加在大模型推荐的画风后面的构图要求：每张图是一幅横向长卷中的一段，左右两侧要能和相邻的图羽化拼接，图里不要有字
-STYLE_SUFFIX = ("满幅绘制的横幅全景，像从一幅连续长卷中截取的一段：平视略俯，地平线保持在画面上方约三分之一处，"
-                "人物和主要景物集中在画面中部，画面左右两侧是开阔的旷野、远山、河水和薄雾，景物自然延伸出画面边缘；"
-                "整幅画面连续完整，不要边框、不要分格、不要拼贴、不要留白纸边，画面中不要出现任何文字、字母、题款、印章或水印")
-SEGMENT_SECONDS = 30.0  # 不指定张数时，大约每这么多秒一张图
+FADE_OUT = 1.5  # 讲完以后画面和声音淡出的秒数（不超过结尾停顿，不会盖住人声）
+# 追加在大模型推荐的画风后面的通用要求：图里不要有字、边框和拼贴
+STYLE_SUFFIX = "整幅画面完整连续，不要边框、不要分格、不要拼贴，画面中不要出现任何文字、字母、题款、印章或水印"
 # 负面提示词：只有支持它的生图接口（如千问生图）会用到，也可以粘贴到网页工具的「不希望出现」一栏
 DEFAULT_NEGATIVE = "文字，字母，水印，印章，签名，标志，边框，低画质，模糊，畸形的手"
-CAST_DIR = "cast"  # 角色定妆图放在 images/cast/ 里，文件名是角色名
 
 CAPTION_MAX = 15  # 每条字幕最多显示的字数
+# 字幕样式（以 1080 宽的竖屏为准）。网页预览的 src/components/Captions.tsx 用同样的数值
+CAPTION_SIZE = 56  # 字号（CSS 像素）；字多时缩小，保证一条字幕始终一行
+CAPTION_WIDTH = 0.84  # 一行字幕最宽占画面宽度的比例；字幕在画面正中
+# libass 的字号是字体的行高（思源黑体约 1.448 倍字身），换算成和 CSS 一样大的字
+ASS_FONT_SCALE = 1.448
+CAPTION_FONT = "Noto Sans SC"  # public/fonts/NotoSansSC-Bold.otf 的字体名
 
 SECTION_WORDS = {"开场": "开场", "引言": "引言", "前言": "前言", "结尾": "结语", "结语": "结语", "总结": "总结", "尾声": "尾声"}
 HEADING_RE = re.compile(r"^(第[一二三四五六七八九十百零〇两\d]+(?:阶段|部分|章|节|集|回|篇|幕))\s*[：:、.．\s]\s*(.+)$")
@@ -598,7 +616,7 @@ def finalize_captions(caps: list[dict]) -> list[dict]:
     return caps
 
 
-# ---------------------------------------------------------------- 分镜草稿
+# ---------------------------------------------------------------- 拆句
 
 
 OPEN_QUOTES = {"“": "”", "「": "」", "『": "』", "（": "）"}
@@ -652,7 +670,7 @@ def split_sentences(text: str) -> list[str]:
 
 
 def script_pieces(md_path: Path) -> list[tuple[dict, list[str]]]:
-    """文案单元 + 每个单元要朗读的句子（过长的段落按句拆开，方便分镜）。"""
+    """文案单元 + 每个单元要朗读的句子（过长的段落按句拆开，句间停顿和字幕都按句来）。"""
     units = parse_script(md_path)
     if not any(u["kind"] == "line" for u in units):
         die(f"{md_path.name} 里没有读到正文")
@@ -663,182 +681,6 @@ def script_pieces(md_path: Path) -> list[tuple[dict, list[str]]]:
         else:
             pieces.append((u, [u["text"]] if u["text"] else []))
     return pieces
-
-
-def line_duration(text: str, voice: str, rate: str) -> float:
-    return clip_info(text, voice, rate)[0] / SAMPLE_RATE
-
-
-def chapter_scene(n: int, unit: dict, texts: list[str]) -> dict:
-    return {"id": f"C{n}", "type": "chapter", "kicker": unit["kicker"], "title": unit["title"], "lines": texts}
-
-
-def default_fps() -> int:
-    """新写分镜时的默认帧率：优先读环境变量或 .env 的 VIDEO_FPS（15–60），没设则用 DEFAULT_FPS（24）。"""
-    raw = (os.environ.get("VIDEO_FPS") or "").strip() or read_env(ROOT).get("VIDEO_FPS", "")
-    if raw:
-        try:
-            v = int(raw)
-            if 15 <= v <= 60:
-                return v
-        except ValueError:
-            pass
-        print(f"注意：VIDEO_FPS={raw!r} 无效（应为 15–60 之间的整数），已回退为默认 {DEFAULT_FPS} fps")
-    return DEFAULT_FPS
-
-
-def is_own_image(sc: dict) -> bool:
-    """需要单独出图的画面分镜（非章节卡，且不是复用前面画面的分镜）。"""
-    return isinstance(sc, dict) and sc.get("type") != "chapter" and not sc.get("imageFrom")
-
-
-def image_source_id(sc: dict) -> str:
-    """分镜对应的图片文件编号：复用前面画面时返回主画面编号，否则返回自身编号。"""
-    return str(sc.get("imageFrom") or sc["id"])
-
-
-def auto_image_count(sections: list[list[float]]) -> int:
-    """不指定张数时整集用几张图：大约每 SEGMENT_SECONDS 秒一张，开场和每一章至少 1 张，每张至少一句。"""
-    want = round(sum(sum(s) for s in sections) / SEGMENT_SECONDS)
-    return min(sum(len(s) for s in sections), max(len(sections), want))
-
-
-def new_storyboard(md_path: Path, voice: str, rate: str, scenes: list[dict],
-                   pronunciation: dict[str, str] | None = None, cast: dict[str, str] | None = None,
-                   style: str | None = None, fps: int | None = None) -> dict:
-    title, subtitle = titles_from_filename(md_path)
-    return {
-        "title": title,
-        "subtitle": subtitle,
-        "fps": fps or default_fps(),
-        "voice": voice,
-        "rate": rate,
-        "pauses": dict(DEFAULT_PAUSES),
-        "pronunciation": pronunciation or {},
-        "bgm": None,
-        "imageStyle": style or "",
-        "negativePrompt": DEFAULT_NEGATIVE,
-        "cast": cast or {},
-        "scenes": scenes,
-    }
-
-
-def weighted_groups(durations: list[float], weights: list[int]) -> list[tuple[int, int]]:
-    """把相邻句子按 weights 的时长权重切成 len(weights) 组，且第 k 组至少有 weights[k] 句。
-    返回 [(起, 止)]，句子编号从 1 开始、包含两端。"""
-    ends, total = [], 0.0
-    for d in durations:
-        total += d
-        ends.append(total)
-    w_total = sum(weights)
-    edges = [0]
-    w_acc = 0
-    for j in range(len(weights) - 1):
-        w_acc += weights[j]
-        remain = sum(weights[j + 1:])
-        lo = edges[-1] + weights[j]
-        hi = len(durations) - remain
-        target = total * w_acc / w_total
-        edges.append(min(range(lo, hi + 1), key=lambda i: abs(ends[i - 1] - target)))
-    edges.append(len(durations))
-    return [(edges[i] + 1, edges[i + 1]) for i in range(len(weights))]
-
-
-def even_groups(durations: list[float], count: int) -> list[tuple[int, int]]:
-    """把相邻的句子按顺序正好分成 count 组，各组时长尽量接近。返回 [(起, 止)]，句子编号从 1 开始、包含两端。"""
-    return weighted_groups(durations, [1] * count)
-
-
-def check_image_count(total: int, sizes: list[int]) -> None:
-    """检查 --images 是否可行。sizes 是按章节切段后各段（开场、各章节）的句子数，不含没有句子的段。"""
-    if total < 1:
-        die("--images 至少要 1 张图")
-    if total > sum(sizes):
-        die(f"文案一共只有 {sum(sizes)} 句，每张图至少对应一句，--images 不能大于 {sum(sizes)}")
-
-
-def merge_sections(sections: list[list[float]], total: int) -> list[list[int]]:
-    """当指定的图片张数少于章节段数时，把相邻的段落合并成正好 total 组（每次合后总时长最短的那一对），
-    返回每组包含的原始段落下标列表。同组段落共用同一张画，章节卡仍正常保留。"""
-    check_image_count(total, [len(s) for s in sections])
-    groups = [[i] for i in range(len(sections))]
-    durations = [sum(s) for s in sections]
-    while len(groups) > total:
-        i = min(range(len(groups) - 1), key=lambda k: durations[k] + durations[k + 1])
-        groups[i] = groups[i] + groups[i + 1]
-        durations[i] += durations[i + 1]
-        del groups[i + 1]
-        del durations[i + 1]
-    return groups
-
-
-def allocate_images(total: int, sections: list[list[float]]) -> list[int]:
-    """整集用 total 张图且 total >= 段数时，每段分几张。sections 是各段每句的配音时长。
-    每段至少 1 张、最多每句 1 张；多出来的优先给「每张图停留最久」的段，让整集每张图的停留时长尽量接近。"""
-    check_image_count(total, [len(s) for s in sections])
-    if total < len(sections):
-        die(f"内部错误：allocate_images 仅用于张数（{total}）不少于段数（{len(sections)}）的情况")
-    counts = [1] * len(sections)
-    seconds = [sum(s) for s in sections]
-    for _ in range(total - len(sections)):
-        i = max((i for i, s in enumerate(sections) if counts[i] < len(s)), key=lambda i: seconds[i] / counts[i])
-        counts[i] += 1
-    return counts
-
-
-def make_draft(episode: str, md_path: Path, voice: str, rate: str, image_count: int | None = None,
-               fps: int | None = None) -> dict:
-    pieces = script_pieces(md_path)
-    texts = [t for _, ts in pieces for t in ts]
-    synth_all(texts, voice, rate)
-    clip_infos(texts, voice, rate)
-
-    # 按章节切段：每段是 (章节单元和它要读的句子，开场为 None；[(句子, 时长)])
-    sections: list[tuple[tuple[dict, list[str]] | None, list[tuple[str, float]]]] = [(None, [])]
-    for u, texts in pieces:
-        if u["kind"] == "chapter":
-            sections.append(((u, texts), []))
-        else:
-            sections[-1][1].extend((t, line_duration(t, voice, rate)) for t in texts)
-    non_empty = [idx for idx, (_, lines) in enumerate(sections) if lines]
-    spans = [[d for _, d in sections[idx][1]] for idx in non_empty]
-    total = image_count or auto_image_count(spans)
-
-    scenes: list[dict] = []
-    n_img = n_ch = 0
-    if total < len(spans):
-        # 章节数多于图片张数：相邻段落共享一张画，保留所有章节卡
-        merged = merge_sections(spans, total)
-        owner_of: dict[int, tuple[str, int]] = {}
-        for group in merged:
-            n_img += 1
-            base_id = f"S{n_img:02d}"
-            for pos, gi in enumerate(group):
-                owner_of[non_empty[gi]] = (base_id, pos)
-        for idx, (chapter, lines) in enumerate(sections):
-            if chapter:
-                n_ch += 1
-                scenes.append(chapter_scene(n_ch, *chapter))
-            if not lines:
-                continue
-            base_id, pos = owner_of[idx]
-            if pos == 0:
-                scenes.append({"id": base_id, "visual": "", "prompt": "", "lines": [t for t, _ in lines]})
-            else:
-                scenes.append({"id": f"{base_id}-{pos + 1}", "imageFrom": base_id, "visual": "",
-                               "lines": [t for t, _ in lines]})
-    else:
-        counts = iter(allocate_images(total, spans))
-        for chapter, lines in sections:
-            if chapter:
-                n_ch += 1
-                scenes.append(chapter_scene(n_ch, *chapter))
-            if not lines:
-                continue
-            for a, b in even_groups([d for _, d in lines], next(counts)):
-                n_img += 1
-                scenes.append({"id": f"S{n_img:02d}", "visual": "", "prompt": "", "lines": [t for t, _ in lines[a - 1:b]]})
-    return new_storyboard(md_path, voice, rate, scenes, fps=fps)
 
 
 # ---------------------------------------------------------------- 构建
@@ -863,12 +705,6 @@ def check_episode_id(episode: str) -> str:
     return episode
 
 
-def check_fps(fps: int | None) -> int | None:
-    if fps is not None and not 15 <= fps <= 60:
-        die("--fps 必须在 15 到 60 之间")
-    return fps
-
-
 def rel(p: Path) -> str:
     try:
         return str(p.relative_to(ROOT)).replace("\\", "/")
@@ -877,13 +713,27 @@ def rel(p: Path) -> str:
 
 
 def write_json(path: Path, data) -> None:
+    write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def write_text(path: Path, text: str) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.write_text(text, encoding="utf-8")
         replace_file(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def write_if_changed(path: Path, text: str) -> None:
+    """内容没变就不写：网页靠修改时间判断成片是不是最新的，开着的预览也不会无故刷新。"""
+    try:
+        if path.read_text(encoding="utf-8") == text:
+            return
+    except OSError:
+        pass
+    write_text(path, text)
 
 
 def read_registry() -> list[dict]:
@@ -905,28 +755,27 @@ def write_registry(reg: list[dict]) -> None:
 
 
 def register(episode: str, title: str) -> None:
-    """把这一集登记到 src/episodes.json，Remotion 里才有 ep<集数>（视频）和 ep<集数>-cover（封面）。"""
+    """把这一集登记到 src/episodes.json，Remotion 里才有 ep<集数>（预览）、背景和封面。"""
     write_registry([e for e in read_registry() if e["id"] != episode] + [{"id": episode, "title": title}])
 
 
 def sync_registry() -> None:
-    """按数据目录里各集的 timeline.json 重新登记：换了数据目录后，预览里列出的就是这个目录里的集。"""
-    titles = {e["id"]: e.get("title", "") for e in read_registry()}
+    """按数据目录里各集的 timeline.json 重新登记：换了数据目录后，预览里列出的就是这个目录里的集。
+    以前长卷版本留下的旧时间线（version 1）不登记。"""
     reg = []
     if EPISODES_DIR.is_dir():
         for d in EPISODES_DIR.iterdir():
             timeline = d / "timeline.json"
             if not EPISODE_RE.fullmatch(d.name) or not timeline.is_file():
                 continue
-            title = titles.get(d.name)
-            if title is None:
-                title = str(read_json(timeline).get("title") or "")
-            reg.append({"id": d.name, "title": title})
+            data = read_json(timeline)
+            if data.get("version") == 2:
+                reg.append({"id": d.name, "title": str(data.get("title") or "")})
     write_registry(reg)
 
 
 def read_json(path: Path) -> dict:
-    """读生成记录这类辅助文件：没有或者读不出来时当作空的。"""
+    """读辅助文件：没有或者读不出来时当作空的。"""
     try:
         data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     except (OSError, ValueError):
@@ -934,135 +783,94 @@ def read_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def load_storyboard(sb_path: Path) -> dict:
+def load_episode(path: Path) -> dict:
     try:
-        return json.loads(sb_path.read_text(encoding="utf-8-sig"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as err:
         die(
-            f"{rel(sb_path)} 格式有误（第 {err.lineno} 行第 {err.colno} 列）：{err.msg}\n"
+            f"{rel(path)} 格式有误（第 {err.lineno} 行第 {err.colno} 列）：{err.msg}\n"
             "  常见原因：漏了或多了逗号、引号没配对、用了中文引号包裹字段名。也可以让 AI 帮你修好这个文件。"
         )
+    if not isinstance(data, dict):
+        die(f"{rel(path)} 的内容应该是一个对象（{{...}}）")
+    return data
 
 
-def validate(sb: dict) -> None:
-    if "fps" in sb:
-        fps = sb["fps"]
-        if isinstance(fps, bool) or not isinstance(fps, int) or not 15 <= fps <= 60:
-            die(f"storyboard.json 的 fps 必须是 15 到 60 之间的整数（实际为 {fps!r}）")
-    if sb.get("pauses") is not None:
-        pauses = sb["pauses"]
+def new_episode(voice: str | None = None, rate: str | None = None) -> dict:
+    """一集的默认设置：画面提示词留空，由 npm run ai 让大模型来写，也可以自己填。"""
+    return {
+        "version": 2,
+        "voice": voice or DEFAULT_VOICE,
+        "rate": rate or DEFAULT_RATE,
+        "pauses": dict(DEFAULT_PAUSES),
+        "pronunciation": {},
+        "ambience": None,
+        "imageStyle": "",
+        "visual": "",
+        "prompt": "",
+        "negativePrompt": DEFAULT_NEGATIVE,
+    }
+
+
+def number(v) -> bool:
+    return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+
+
+def episode_problem(data) -> str | None:
+    """episode.json 的格式问题，没问题返回 None。"""
+    if not isinstance(data, dict):
+        return "episode.json 的内容应该是一个对象（{...}）"
+    for key in ("voice", "rate", "imageStyle", "visual", "prompt", "negativePrompt"):
+        if key in data and not isinstance(data[key], str):
+            return f"episode.json 的 {key} 必须是文字"
+    pauses = data.get("pauses")
+    if pauses is not None:
         if not isinstance(pauses, dict):
-            die("storyboard.json 的 pauses 必须是对象")
+            return "episode.json 的 pauses 必须是对象"
         for k, v in pauses.items():
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
-                die(f"pauses.{k} 必须是非负数字（实际为 {v!r}）")
-    if sb.get("pronunciation") is not None:
-        pron = sb["pronunciation"]
-        if not isinstance(pron, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
-                                                 for k, v in pron.items()):
-            die('storyboard.json 的 pronunciation 格式应为 {"原文": "念法", ...}，键值都不能为空')
-    scenes = sb.get("scenes")
-    if not isinstance(scenes, list) or not scenes:
-        die("storyboard.json 里没有 scenes")
-    seen: set[str] = set()
-    last_own: str | None = None
-    for sc in scenes:
-        sid = sc.get("id")
-        if not sid or sid in seen:
-            die(f"分镜编号缺失或重复：{sid!r}")
-        seen.add(sid)
-        if not isinstance(sc.get("lines", []), list):
-            die(f"{sid} 的 lines 必须是数组")
-        ref = sc.get("imageFrom")
-        if ref is not None:
-            if sc.get("type") == "chapter":
-                die(f"章节卡 {sid} 不能设置 imageFrom")
-            if not isinstance(ref, str) or ref != last_own:
-                die(f"{sid} 的 imageFrom 必须指向紧邻的前一个独立画面（期望 {last_own!r}，实际为 {ref!r}）")
-        elif sc.get("type") != "chapter":
-            last_own = sid
-    cast = sb.get("cast") or {}
-    if not isinstance(cast, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, str)
-                                             for k, v in cast.items()):
-        die('cast（角色表）的格式应该是 {"角色名": "外貌设定", ...}')
-    stems: dict[str, str] = {}
-    for name in cast:
-        other = stems.setdefault(cast_filename(name), name)
-        if other != name:
-            die(f"角色名「{name}」和「{other}」去掉空格、符号后相同，定妆图会重名，请改掉一个")
-    for sc in scenes:
-        names = sc.get("cast", [])
-        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-            die(f'{sc["id"]} 的 cast 必须是角色名数组，例如 ["东汉少年皇帝"]')
-        unknown = [n for n in names if n not in cast]
-        if unknown:
-            die(f"{sc['id']} 的 cast 里有角色表没有的角色：{'、'.join(unknown)}（角色表是 storyboard.json 开头的 cast）")
-
-
-def check_drift(md_path: Path, sb: dict) -> None:
-    def norm(s: str) -> str:
-        return re.sub(r"\s+", "", s)
-
-    md_text = norm("".join(u["text"] for u in parse_script(md_path)))
-    sb_text = norm("".join(t for sc in sb["scenes"] for t in sc.get("lines", [])))
-    if md_text == sb_text:
-        return
-    i = next((k for k, (x, y) in enumerate(zip(md_text, sb_text)) if x != y), min(len(md_text), len(sb_text)))
-    print(f"注意：storyboard.json 的台词与 {md_path.name} 不一致（第 {i} 字附近）")
-    print(f"  文案：…{md_text[max(0, i - 8):i + 16]}…")
-    print(f"  分镜：…{sb_text[max(0, i - 8):i + 16]}…")
-    print("  当前以 storyboard.json 为准；想按文案重新生成分镜请加 --redraft（会覆盖分组和提示词）")
-
-
-def image_file(folder: Path, stem: str) -> Path | None:
-    for ext in IMAGE_EXTS:
-        for name in (stem + ext, stem + ext.upper()):
-            if (folder / name).exists():
-                return folder / name
+            if k not in DEFAULT_PAUSES:
+                return f"pauses 里不认识 {k!r}，可以有：{'、'.join(DEFAULT_PAUSES)}"
+            if not number(v) or not 0 <= v <= MAX_PAUSE:
+                return f"pauses.{k} 必须是 0 到 {MAX_PAUSE:g} 之间的秒数（实际为 {v!r}）"
+    pron = data.get("pronunciation")
+    if pron is not None and (not isinstance(pron, dict) or not all(
+            isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip() for k, v in pron.items())):
+        return 'episode.json 的 pronunciation 格式应为 {"原文": "念法", ...}，键值都不能为空'
+    amb = data.get("ambience")
+    if amb is not None:
+        if not isinstance(amb, dict) or amb.get("noise") not in NOISES:
+            return f'ambience 应为 null（不要氛围声）或 {{"noise": "brown", "level": -18}}，noise 可选 {"、".join(NOISES)}'
+        level = amb.get("level", DEFAULT_AMBIENCE["level"])
+        if not number(level) or not AMBIENCE_LEVELS[0] <= level <= AMBIENCE_LEVELS[1]:
+            return f"ambience.level 必须在 {AMBIENCE_LEVELS[0]:g} 到 {AMBIENCE_LEVELS[1]:g} 之间（比人声低多少 LU）"
     return None
 
 
-def find_image(ep_dir: Path, episode: str, scene_id: str) -> str | None:
-    f = image_file(ep_dir / "images", scene_id)
-    return f"episodes/{episode}/images/{f.name}" if f else None
+def validate(data: dict) -> None:
+    """检查 episode.json 的格式，有问题直接退出并说明。"""
+    problem = episode_problem(data)
+    if problem:
+        die(problem)
 
 
-def cast_filename(name: str) -> str:
-    """角色定妆图的文件名（不含扩展名）：去掉文件名里不能用的符号和空白。"""
-    return re.sub(r'[\\/:*?"<>|\s]+', "_", name).strip("._") or "角色"
+def find_image(episode: str) -> str | None:
+    """这一集的画面图片，返回相对 public/ 的路径。"""
+    folder = EPISODES_DIR / episode
+    for ext in IMAGE_EXTS:
+        for name in (IMAGE_STEM + ext, IMAGE_STEM + ext.upper()):
+            if (folder / name).is_file():
+                return f"episodes/{episode}/{name}"
+    return None
 
 
-def find_cast_image(folder: Path, name: str) -> Path | None:
-    return image_file(folder, cast_filename(name))
+def image_prompt(data: dict) -> str:
+    """完整的出图提示词：画面描述 + 统一画风 + 画面比例。"""
+    parts = [str(data.get(k) or "").strip().rstrip("，。,. ") for k in ("prompt", "imageStyle")]
+    return "，".join(p for p in [*parts, ASPECT_HINT] if p)
 
 
-def cast_sheet_prompt(name: str, look: str, style: str) -> str:
-    figure = (f"人物定妆图：{name}，{look.strip().rstrip('，。,. ')}。单人全身像，正面站立，神态平静，"
-              "完整展示发型、服饰和配饰，纯浅灰色背景，没有其他人物和场景")
-    # 画风末尾的长卷构图要求是给分镜用的，定妆图不要
-    return "，".join(p for p in (figure, style.strip().removesuffix(STYLE_SUFFIX).rstrip("，。,. ")) if p)
-
-
-def scene_prompt(text: str, looks: list[tuple[str, str]], style: str) -> str:
-    """出图提示词：画面描述 + 需要用文字说明外貌的角色 + 统一画风 + 构图比例。"""
-    def clean(s: str) -> str:
-        return s.strip().rstrip("，。,. ")
-
-    tail = [p for p in (clean(style), ASPECT_HINT) if p]
-    if not looks:
-        return "，".join(p for p in [clean(text), *tail] if p)
-    described = "；".join(f"{name}：{look.strip().rstrip('，。,.；; ')}" for name, look in looks)
-    return f"{clean(text)}。{described}。" + "，".join(tail)
-
-
-def count_images(ep_dir: Path) -> int:
-    folder = ep_dir / "images"
-    return sum(1 for p in folder.iterdir() if p.suffix.lower() in IMAGE_EXTS) if folder.is_dir() else 0
-
-
-def warn_stale_images(episode: str, n: int) -> None:
-    print(f"注意：images 文件夹里原来就有 {n} 张图，重新生成的分镜编号可能和这些旧图对不上。"
-          f"请在预览里逐个检查，对不上的图删掉后重画（npm run images -- {episode} --only 分镜编号）")
+def chapter_label(unit: dict) -> str:
+    return f"{unit['kicker']}：{unit['title']}" if unit["kicker"] else unit["title"]
 
 
 def header_size(path: Path) -> tuple[int, int] | None:
@@ -1125,49 +933,115 @@ def srt_time(t: float) -> str:
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
 
-def build(episode: str, args: argparse.Namespace | None = None, verbose: bool = True, fill_missing: bool = False) -> dict:
-    """生成配音、字幕、时间线和出图提示词。fill_missing=True 时，没有图片的分镜暂用相邻画面的图片（一键生成导出时用）。"""
+def ass_time(t: float) -> str:
+    cs = int(round(t * 100))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def caption_size(text: str) -> float:
+    """一条字幕的字号（CSS 像素）：字多时缩小，保证始终一行。和 src/components/Captions.tsx 的算法一样。"""
+    width = sum(0.55 if ord(ch) < 128 else 1 for ch in text)
+    return min(CAPTION_SIZE, SIZE[0] * CAPTION_WIDTH / max(width, 1))
+
+
+def ass_text(captions: list[dict]) -> str:
+    """导出时烧进画面的字幕（ASS 格式，交给 ffmpeg 的 libass 渲染）：暖白色、柔和的深色描边，淡入出现。"""
+    w, h = SIZE
+    base = round(CAPTION_SIZE * ASS_FONT_SCALE)
+    lines = [
+        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {w}", f"PlayResY: {h}", "WrapStyle: 2",
+        "ScaledBorderAndShadow: yes", "YCbCr Matrix: TV.709", "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+        "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
+        "MarginL, MarginR, MarginV, Encoding",
+        # 颜色是 &H透明度蓝绿红：字 #F7F0E6、约 92% 不透明；描边黑色、75% 不透明。对齐方式 5 是画面正中
+        f"Style: Default,{CAPTION_FONT},{base},&H14E6F0F7,&H000000FF,&H40000000,&H00000000,-1,0,0,0,100,100,1,0,1,3,0,5,"
+        "40,40,0,1",
+        "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    for c in captions:
+        text = c["text"].replace("\\", "＼").replace("{", "｛").replace("}", "｝").replace("\n", " ")
+        size = round(caption_size(c["text"]) * ASS_FONT_SCALE)
+        tags = r"{\fad(150,0)\blur2" + (rf"\fs{size}" if size < base else "") + "}"
+        lines.append(f"Dialogue: 0,{ass_time(c['start'])},{ass_time(c['end'])},Default,,0,0,0,,{tags}{text}")
+    return "\n".join(lines) + "\n"
+
+
+def noise_gain(noise: str, level: float) -> float:
+    """氛围声要调多少 dB，才能比 TARGET_LUFS 的人声低 level LU。噪声是平稳的，量 20 秒就够了。"""
+    probe = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostats", "-f", "lavfi", "-i",
+         f"anoisesrc=color={noise}:sample_rate={SAMPLE_RATE}:amplitude=0.5:seed=7:duration=20",
+         "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    found = re.findall(r"I:\s+(-?[\d.]+) LUFS", probe.stderr)
+    if probe.returncode != 0 or not found:
+        die(f"没能生成氛围声（ffmpeg 不支持 anoisesrc？）：{probe.stderr.strip()[-300:]}")
+    return TARGET_LUFS + level - float(found[-1])
+
+
+def mix_audio(narration: Path, dest: Path, ambience: dict | None, total: float, fade: float) -> None:
+    """人声 + 氛围声 → 双声道 AAC；氛围声开头 3 秒淡入，结尾 fade 秒和人声一起淡出。"""
+    fade_out = f",afade=t=out:st={total - fade:.3f}:d={fade:.3f}" if fade > 0 else ""
+    cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(narration)]
+    if ambience:
+        gain = noise_gain(ambience["noise"], ambience["level"])
+        cmd += ["-f", "lavfi", "-i", f"anoisesrc=color={ambience['noise']}:sample_rate={SAMPLE_RATE}"
+                                     f":amplitude=0.5:seed=7:duration={total:.3f}"]
+        graph = (f"[0:a]apad=whole_dur={total:.3f}[v];[1:a]volume={gain:.2f}dB,afade=t=in:d=3[n];"
+                 f"[v][n]amix=inputs=2:normalize=0:duration=longest{fade_out}[a]")
+    else:
+        graph = f"[0:a]apad=whole_dur={total:.3f}{fade_out}[a]"
+    tmp = dest.with_name(f".{dest.stem}.{os.getpid()}.tmp.m4a")
+    try:
+        subprocess.run([*cmd, "-filter_complex", graph, "-map", "[a]", "-t", f"{total:.3f}", "-ac", "2", "-ar", "48000",
+                        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(tmp)], check=True)
+        replace_file(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def write_stamp(path: Path, stamp: Path, key: str) -> None:
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    st = path.stat()
+    write_json(stamp, {"key": key, "size": st.st_size, "mtime": st.st_mtime_ns})
+
+
+def clock(t: float) -> str:
+    t = int(round(t))
+    return f"{t // 3600} 小时 {t // 60 % 60} 分 {t % 60} 秒" if t >= 3600 else f"{t // 60} 分 {t % 60} 秒"
+
+
+def build(episode: str, args: argparse.Namespace | None = None, verbose: bool = True) -> dict:
+    """生成配音（可加氛围声）、字幕和时间线。"""
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
-        die("没有找到 ffmpeg，请先安装（例如 scoop install ffmpeg）")
+        die("没有找到 ffmpeg，请先安装（例如 winget install Gyan.FFmpeg）")
     ep_dir = EPISODES_DIR / episode
-    sb_path = ep_dir / "storyboard.json"
+    path = ep_dir / EPISODE_FILE
     md_path = find_script(episode, getattr(args, "script", None))
-
-    stale_images = 0
-    if getattr(args, "redraft", False) or not sb_path.exists():
-        if md_path is None or not md_path.exists():
-            die(missing_script(episode))
+    if md_path is None or not md_path.exists():
+        die(missing_script(episode))
+    if not path.exists():
         ep_dir.mkdir(parents=True, exist_ok=True)
-        stale_images = count_images(ep_dir)
-        if sb_path.exists():
-            shutil.copyfile(sb_path, ep_dir / "storyboard.bak.json")
-            print("旧分镜已备份为 storyboard.bak.json")
-        draft = make_draft(
-            episode, md_path,
-            getattr(args, "voice", "zh-CN-YunxiNeural"), getattr(args, "rate", "+5%"),
-            getattr(args, "images", None), fps=getattr(args, "fps", None),
-        )
-        write_json(sb_path, draft)
-        print(f"已根据 {md_path.name} 生成分镜草稿：{rel(sb_path)}"
-              "（画风 imageStyle 和每个分镜的 visual、prompt 待填写，可用 npm run storyboard 让 AI 来写）")
+        write_json(path, new_episode(getattr(args, "voice", None), getattr(args, "rate", None)))
+        print(f"已按默认设置新建 {rel(path)}（画面提示词是空的，可以运行 npm run ai -- {episode} 让大模型来写）")
+    data = load_episode(path)
+    validate(data)
 
-    sb = load_storyboard(sb_path)
-    validate(sb)
-    if md_path and md_path.exists():
-        check_drift(md_path, sb)
+    title, subtitle = titles_from_filename(md_path)
+    voice = data.get("voice") or DEFAULT_VOICE
+    rate = data.get("rate") or DEFAULT_RATE
+    pauses = {**DEFAULT_PAUSES, **(data.get("pauses") or {})}
+    pron = data.get("pronunciation") or {}
+    ambience = data.get("ambience")
+    if ambience:
+        ambience = {"noise": ambience["noise"], "level": float(ambience.get("level", DEFAULT_AMBIENCE["level"]))}
 
-    voice = sb.get("voice", "zh-CN-YunxiNeural")
-    rate = sb.get("rate", "+0%")
-    pauses = {**DEFAULT_PAUSES, **(sb.get("pauses") or {})}
-    pron = sb.get("pronunciation") or {}
-    width, height = SIZE
-    fps = int(sb.get("fps", 30))
-    style = sb.get("imageStyle") or ""
-
-    narr: dict[str, tuple[str, list[int]]] = {}
-    for sc in sb["scenes"]:
-        for t in sc.get("lines", []):
-            narr[t] = apply_pronunciation(t, pron)
+    pieces = script_pieces(md_path)
+    narr = {t: apply_pronunciation(t, pron) for _, texts in pieces for t in texts}
     synth_all([v[0] for v in narr.values()], voice, rate)
     clips = clip_infos([v[0] for v in narr.values()], voice, rate)
 
@@ -1183,238 +1057,109 @@ def build(episode: str, args: argparse.Namespace | None = None, verbose: bool = 
         plan.append(int(round(sec * SAMPLE_RATE)))
         samples += plan[-1]
 
-    scenes_out: list[dict] = []
     captions: list[dict] = []
-    chapter_label = None
-    for si, sc in enumerate(sb["scenes"]):
-        is_chapter = sc.get("type") == "chapter"
-        start = now()
-        if si > 0:
-            silence(pauses["chapterBefore"] if is_chapter else pauses["scene"])
-        for li, text in enumerate(sc.get("lines", [])):
-            if li > 0:
+    chapters: list[dict] = []
+    silence(pauses["start"])
+    need = 0.0  # 下一句之前至少要停多久
+    spoken = False
+    pending: list[str] = []  # 还没开始讲的章节
+    for unit, texts in pieces:
+        if unit["kind"] == "chapter":
+            pending.append(chapter_label(unit))
+            need = max(need, pauses["chapter"])
+        else:
+            need = max(need, pauses["paragraph"])
+        for i, text in enumerate(texts):
+            if i:
                 silence(pauses["line"])
+            else:
+                if spoken:
+                    silence(need)
+                chapters += [{"title": c, "start": round(now(), 3)} for c in pending]
+                pending.clear()
+                spoken = True
             tts_text, mapping = narr[text]
             length, words = clips[tts_text]
             t0 = now()
             plan.append(tts_text)
             samples += length
-            t1 = now()
-            if not is_chapter:
-                captions.extend(line_captions(text, tts_text, mapping, words, t0, t1))
-        if is_chapter:
-            silence(pauses["chapterAfter"] if sc.get("lines") else float(sc.get("hold", 1.8)))
-            kicker, title = sc.get("kicker", ""), sc.get("title", "")
-            chapter_label = f"{kicker} · {title}" if kicker else title
-            scenes_out.append({"id": sc["id"], "type": "chapter", "start": round(start, 3),
-                               "kicker": kicker, "title": title})
-        else:
-            if not sc.get("lines"):
-                silence(float(sc.get("hold", 2.0)))
-            entry = {
-                "id": sc["id"], "type": "image", "start": round(start, 3),
-                "image": find_image(ep_dir, episode, image_source_id(sc)),
-                "visual": sc.get("visual", ""),
-                "chapter": chapter_label,
-            }
-            if sc.get("imageFrom"):
-                entry["imageFrom"] = sc["imageFrom"]
-            scenes_out.append(entry)
+            captions.extend(line_captions(text, tts_text, mapping, words, t0, now()))
+        need = pauses["chapter"] if unit["kind"] == "chapter" else 0.0
+    speech = now()
     silence(pauses["end"])
     total = now()
-    for i, s in enumerate(scenes_out):
-        s["end"] = scenes_out[i + 1]["start"] if i + 1 < len(scenes_out) else round(total, 3)
+    fade = min(pauses["end"], FADE_OUT)
     captions = finalize_captions(captions)
 
-    filled: list[str] = []
-    if fill_missing:
-        image_out = [s for s in scenes_out if s["type"] == "image"]
-        real = [s["image"] for s in image_out]
-        for i, s in enumerate(image_out):
-            if s["image"]:
-                continue
-            prev = next((real[j] for j in range(i - 1, -1, -1) if real[j]), None)
-            nxt = next((real[j] for j in range(i + 1, len(real)) if real[j]), None)
-            if prev or nxt:
-                s["image"] = prev or nxt
-                src_id = s.get("imageFrom") or s["id"]
-                if src_id not in filled:
-                    filled.append(src_id)
-
-    bgm = None
-    if sb.get("bgm") and sb["bgm"].get("file"):
-        f = sb["bgm"]["file"]
-        for cand in (ep_dir / f, ASSET_DIR / f):
-            if cand.is_file():
-                try:
-                    src = Path(os.path.abspath(cand)).relative_to(os.path.abspath(ASSET_DIR)).as_posix()
-                except ValueError:
-                    print(f"注意：背景音乐 {f} 要放在这一集的文件夹里，本次不加 BGM")
-                    break
-                bgm = {"src": src, "volume": float(sb["bgm"].get("volume", 0.08))}
-                break
-        else:
-            print(f"注意：没找到背景音乐 {f}，本次不加 BGM")
-
     ep_dir.mkdir(parents=True, exist_ok=True)
-    narration = ep_dir / "narration.wav"
-    audio_key = hashlib.sha1(json.dumps([SAMPLE_RATE, TARGET_LUFS, TRUE_PEAK, voice, rate, plan],
-                                        ensure_ascii=False).encode("utf-8")).hexdigest()
-    stamp = NARRATION_CACHE / f"{episode}.json"
-    if narration_current(narration, stamp, audio_key):
-        print("配音没有改动，沿用上次的 narration.wav")
+    audio = ep_dir / AUDIO_FILE
+    narration = NARRATION_CACHE / f"{episode}.wav"
+    narr_stamp = NARRATION_CACHE / f"{episode}.json"
+    audio_stamp = NARRATION_CACHE / f"{episode}.audio.json"
+    narr_key = hashlib.sha1(json.dumps([SAMPLE_RATE, TARGET_LUFS, TRUE_PEAK, voice, rate, plan],
+                                       ensure_ascii=False).encode("utf-8")).hexdigest()
+    audio_key = hashlib.sha1(json.dumps([MIX_VERSION, narr_key, ambience, round(total, 3), round(fade, 3)])
+                             .encode("utf-8")).hexdigest()
+    if narration_current(audio, audio_stamp, audio_key):
+        print("配音和氛围声都没有改动，沿用上次的 audio.m4a")
     else:
-        write_narration(narration, plan, voice, rate)
-        loudness = normalize_loudness(narration)
-        if loudness is not None:
-            # 成片由 Remotion 输出为双声道（两个声道都是这条配音），实测响度比单声道高约 3 LU
-            print(f"配音响度：{loudness[0]:.1f} LUFS → {loudness[1]:.1f} LUFS（成片为双声道，约 {loudness[1] + 3:.0f} LUFS）")
-        NARRATION_CACHE.mkdir(parents=True, exist_ok=True)
-        st = narration.stat()
-        write_json(stamp, {"key": audio_key, "size": st.st_size, "mtime": st.st_mtime_ns})
+        if narration_current(narration, narr_stamp, narr_key):
+            print("人声没有改动，只重新混合氛围声")
+        else:
+            NARRATION_CACHE.mkdir(parents=True, exist_ok=True)
+            write_narration(narration, plan, voice, rate)
+            loudness = normalize_loudness(narration)
+            if loudness is not None:
+                print(f"人声响度：{loudness[0]:.1f} LUFS → {loudness[1]:.1f} LUFS")
+            write_stamp(narration, narr_stamp, narr_key)
+        print(f"正在生成音频（{clock(total)}）…", flush=True)
+        mix_audio(narration, audio, ambience, total, fade)
+        write_stamp(audio, audio_stamp, audio_key)
 
+    width, height = SIZE
+    image = find_image(episode)
     timeline = {
-        "version": 1, "episode": episode,
-        "title": sb.get("title", ""), "subtitle": sb.get("subtitle", ""),
-        "width": width, "height": height, "fps": fps, "duration": round(total, 3),
-        "audio": f"episodes/{episode}/narration.wav", "bgm": bgm,
-        "scenes": scenes_out, "captions": captions,
+        "version": 2, "episode": episode, "title": title, "subtitle": subtitle,
+        "width": width, "height": height, "fps": FPS, "duration": round(total, 3), "fadeOut": round(fade, 3),
+        "audio": f"episodes/{episode}/{AUDIO_FILE}", "image": image,
+        "captions": captions, "chapters": chapters,
     }
-    write_json(ep_dir / "timeline.json", timeline)
+    write_if_changed(ep_dir / "timeline.json", json.dumps(timeline, ensure_ascii=False, indent=2) + "\n")
+    write_if_changed(ep_dir / "captions.srt", "".join(
+        f"{i}\n{srt_time(c['start'])} --> {srt_time(c['end'])}\n{c['text']}\n\n" for i, c in enumerate(captions, 1)))
+    write_if_changed(ep_dir / "captions.ass", ass_text(captions))
+    register(episode, title)
 
-    with open(ep_dir / "captions.srt", "w", encoding="utf-8") as f:
-        for i, c in enumerate(captions, 1):
-            f.write(f"{i}\n{srt_time(c['start'])} --> {srt_time(c['end'])}\n{c['text']}\n\n")
-
-    # ---- 出图提示词 + 图片检查
-    durations = {s["id"]: s["end"] - s["start"] for s in scenes_out}
-    by_id = {sc["id"]: sc for sc in sb["scenes"]}
-    image_scenes = [sc for sc in sb["scenes"] if is_own_image(sc)]
-    # 每个主画面汇总（含复用它画面的后续分镜）的总时长与台词
-    reused_by: dict[str, list[dict]] = {}
-    for sc in sb["scenes"]:
-        if sc.get("imageFrom"):
-            reused_by.setdefault(sc["imageFrom"], []).append(sc)
-    need = image_scenes
-    have = [sc for sc in need if find_image(ep_dir, episode, sc["id"])]
-    warnings: list[str] = []
-    for sc in have:
-        img = find_image(ep_dir, episode, sc["id"])
-        size = probe_size(ASSET_DIR / img) if img else None
-        if size:
-            ratio = (size[0] / size[1]) / (width / height)
-            if abs(ratio - 1) > 0.15:
-                warnings.append(f"{sc['id']} 图片比例 {size[0]}x{size[1]} 不是 16:9，拼进长卷时会被明显裁切")
-            elif min(size) < 0.6 * min(width, height):
-                warnings.append(f"{sc['id']} 图片分辨率 {size[0]}x{size[1]} 偏低，画面可能发糊")
-    negative = sb.get("negativePrompt", DEFAULT_NEGATIVE)
-    cast = sb.get("cast") or {}
-    cast_dir = ep_dir / "images" / CAST_DIR
-    md = [
-        f"# {sb.get('title', '')} · 出图提示词",
-        "",
-        "> 本文件由 `npm run voice -- " + episode + "` 自动生成，修改提示词请改 storyboard.json。",
-        "",
-        f"- 进度：需要 {len(need)} 张图，已有 {len(have)} 张，还差 {len(need) - len(have)} 张",
-        f"- 画面：横版 16:9（建议 {width}×{height} 或更高分辨率），各张图按顺序从左到右拼成一幅长卷，相邻两张的左右边缘会羽化融合",
-        f"- 统一画风（已拼在每条提示词末尾）：{style}" if style.strip() else
-        f"- 统一画风：还没有（imageStyle 是空的），运行 `npm run storyboard -- {episode} --style` 让大模型按内容推荐，或者自己填写",
-        f"- 负面提示词（工具有「不希望出现」一栏时填写）：{negative}",
-        f"- 自动出图：配置好 .env 后运行 `npm run images -- {episode}`，图片会自动命名并放进 images 文件夹",
-        f"- 手动出图：按分镜编号命名（如 S01.png），放进 `{rel(ep_dir / 'images')}/`，再重新运行 `npm run voice -- {episode}`",
-        "- 图里不要有文字，字幕和标题由视频程序叠加",
-        "",
-    ]
-    if cast:
-        md += [
-            "## 角色表",
-            "",
-            ("出图时默认不画定妆图，角色外貌用文字写进每条提示词。想让人物前后更一致，出图时加 `--refs`"
-             f"（网页上勾选「带参考图」）：先给出场 2 个及以上画面的角色各画一张定妆图，放在 `{rel(cast_dir)}/`，"
-             "再作为参考图和提示词一起传给生图接口。手动出图时，如果工具支持上传参考图（垫图），也可以把定妆图一起传上去。"),
-            "",
-        ]
-        for name, look in cast.items():
-            sheet = find_cast_image(cast_dir, name)
-            md += [f"### {name} · {f'定妆图 {CAST_DIR}/{sheet.name}' if sheet else '还没有定妆图'}", "",
-                   "```text", cast_sheet_prompt(name, look, style), "```", ""]
-    for sc in image_scenes:
-        followers = reused_by.get(sc["id"], [])
-        dur = durations.get(sc["id"], 0) + sum(durations.get(f["id"], 0) for f in followers)
-        lines_text = "".join(sc.get("lines", [])) + "".join("".join(f.get("lines", [])) for f in followers)
-        status = "已有图片" if find_image(ep_dir, episode, sc["id"]) else "待出图"
-        names = [n for n in dict.fromkeys(sc.get("cast", [])) if n in cast]
-        extra_note = f"（含复用：{'、'.join(f['id'] for f in followers)}）" if followers else ""
-        md += [
-            f"## {sc['id']} · {dur:.1f} 秒 · {sc.get('visual') or '（画面待定）'} · {status}{extra_note}",
-            "",
-            f"> 台词：{lines_text}",
-            "",
-            *([f"角色：{'、'.join(names)}", ""] if names else []),
-            "```text",
-            scene_prompt(sc.get("prompt", ""), [(n, cast[n]) for n in names], style),
-            "```",
-            "",
-        ]
-    (ep_dir / "prompts.md").write_text("\n".join(md), encoding="utf-8")
-    (ep_dir / "images").mkdir(exist_ok=True)
-
-    # ---- 注册到 Remotion
-    register(episode, sb.get("title", ""))
-
-    # ---- 汇总
-    if verbose:
-        print()
-        print(f"分镜时长（共 {len(scenes_out)} 段）：")
-        for s in scenes_out:
-            d = s["end"] - s["start"]
-            if s["type"] == "chapter":
-                print(f"  {s['id']:<4} {d:5.1f}s  [章节] {s['kicker']} {s['title']}")
-                continue
-            sc = by_id[s["id"]]
-            if sc.get("imageFrom"):
-                tag = f"同{sc['imageFrom']}"
-            else:
-                tag = "代图" if s["id"] in filled else ("有图" if s["image"] else "缺图")
-            print(f"  {s['id']:<4} {d:5.1f}s  [{tag}] {(sc.get('visual') or ''.join(sc.get('lines', []))[:18])}")
-    for w in warnings:
-        print(f"注意：{w}")
-    no_prompt = [sc["id"] for sc in need if not (sc.get("prompt") or "").strip()]
-    if no_prompt:
-        print(f"注意：{len(no_prompt)} 个分镜还没写提示词（{', '.join(no_prompt[:6])}{' 等' if len(no_prompt) > 6 else ''}）")
-    if not style.strip() and len(have) < len(need):
-        print(f"注意：还没有画风（imageStyle 是空的），出图前运行 npm run storyboard -- {episode} --style 让大模型按内容推荐，"
-              "或者自己填写")
-    if filled:
-        print(f"注意：{len(filled)} 个分镜没有图片，暂时用相邻画面的图片代替：{', '.join(filled)}")
+    size = probe_size(ASSET_DIR / image) if image else None
+    if size:
+        ratio = (size[0] / size[1]) / (width / height)
+        if abs(ratio - 1) > 0.15:
+            print(f"注意：画面图片是 {size[0]}x{size[1]}，不是 9:16 竖图，会被裁掉一部分")
+        elif min(size) < 0.6 * min(width, height):
+            print(f"注意：画面图片只有 {size[0]}x{size[1]}，分辨率偏低，画面可能发糊")
     print()
-    print(f"总时长 {int(total // 60)} 分 {total % 60:.1f} 秒，{len(captions)} 条字幕，图片 {len(have)}/{len(need)}")
+    print(f"总时长 {clock(total)}（讲述约 {clock(speech)}），"
+          f"{len(captions)} 条字幕" + (f"，{len(chapters)} 个章节" if chapters else "") + "，"
+          + ("已有画面" if image else "还没有画面"))
     if verbose:
-        print(f"已生成：{rel(ep_dir / 'narration.wav')}、timeline.json、captions.srt、prompts.md")
-        if len(have) < len(need):
-            print(f"出图：按 prompts.md 手动出图，或配置 .env 后运行 npm run images -- {episode}")
-        print(f"下一步：npm run dev 预览；满意后 npm run render -- {episode} --cover 导出视频和封面")
-    if stale_images:
-        warn_stale_images(episode, stale_images)
-    return {"need": len(need), "have": len(have), "filled": filled}
+        print("已生成：audio.m4a、timeline.json、captions.srt、captions.ass")
+        if not image:
+            hint = "" if str(data.get("prompt") or "").strip() else f"（还没有画面提示词，先运行 npm run ai -- {episode}）"
+            print(f"出图：npm run image -- {episode}{hint}，或者自己画好图存成 {rel(ep_dir / 'image.jpg')}")
+        print(f"下一步：npm run dev 预览；满意后 npm run render -- {episode} 导出视频和封面")
+    return {"image": bool(image), "duration": total}
 
 
 def main() -> None:
     fix_stdio()
-    parser = argparse.ArgumentParser(description="口播文案 → 配音 + 字幕 + 分镜时间线")
+    parser = argparse.ArgumentParser(description="口播文案 → 配音（可加氛围声）+ 字幕 + 时间线")
     parser.add_argument("episode", help="集数编号，例如 001")
     parser.add_argument("--script", help="文案 .md 路径（默认自动找 texts/ 里以集数编号开头的 .md）")
-    parser.add_argument("--redraft", action="store_true", help="按文案重新生成分镜草稿（覆盖 storyboard.json，旧文件备份）")
-    parser.add_argument("--voice", default="zh-CN-YunxiNeural", help="生成新草稿时使用的音色")
-    parser.add_argument("--rate", default="+5%", help="生成新草稿时使用的语速，如 +5%% 或 -10%%")
-    parser.add_argument("--images", type=int, help="生成新草稿时，整集只用这么多张图（不加就约每 30 秒一张）")
-    parser.add_argument("--fps", type=int, help=f"生成新草稿时使用的帧率（15–60，默认 {DEFAULT_FPS}，也可在 .env 用 VIDEO_FPS 设置）")
-    parser.add_argument("--fill-missing", action="store_true",
-                        help="没有图片的分镜暂用相邻画面的图片（导出前用，和 npm run make 导出时一样）")
+    parser.add_argument("--voice", help=f"还没有 episode.json 时用的音色（默认 {DEFAULT_VOICE}）")
+    parser.add_argument("--rate", help=f"还没有 episode.json 时用的语速，如 -10%%（默认 {DEFAULT_RATE.replace('%', '%%')}）")
     args = parser.parse_args()
     check_episode_id(args.episode)
-    check_fps(args.fps)
-    build(args.episode, args, fill_missing=args.fill_missing)
+    build(args.episode, args)
 
 
 if __name__ == "__main__":

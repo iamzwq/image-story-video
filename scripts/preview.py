@@ -2,12 +2,13 @@
 # requires-python = ">=3.10"
 # dependencies = ["edge-tts>=7.2", "pypinyin>=0.55"]
 # ///
-"""预览：打开 Remotion Studio，左侧选 ep001 这样的集数、按空格播放，ep001-cover 是封面；改了文件刷新浏览器即可。
+"""预览：打开 Remotion Studio，左侧选 ep001 这样的集数、按空格播放；ep001-backdrop 是视频背景，ep001-cover 等是封面。
 
     npm run dev
     npm run dev -- --port=3001        默认端口被占用时换一个
 
 各集的素材在数据目录的 public/ 里（.env 里设置了 DATA_DIR 时在那个文件夹里），这里把它交给 Remotion。
+导出不走 Remotion 的逐帧渲染（见 render.py），这里的预览和成片只在字幕的描边细节上略有差别。
 """
 from __future__ import annotations
 

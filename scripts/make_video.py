@@ -2,30 +2,26 @@
 # requires-python = ">=3.10"
 # dependencies = ["edge-tts>=7.2", "pypinyin>=0.55"]
 # ///
-"""一键生成：文案 → 分镜 → 配音 → 出图 → 导出视频，中途不需要人工操作。
+"""一键生成：文案 → AI 准备（读音、画面）→ 配音 → 出图 → 导出视频、音频和封面，中途不需要人工操作。
 
-    npm run make -- 002                    用 texts/ 里 002 开头的文案做出 out/002.mp4 和封面 out/002-cover.jpg
+    npm run make -- 002                    用 texts/ 里 002 开头的文案做出 out/002.mp4、out/002.m4a 和封面
     npm run make -- 002 --provider ark     指定生图平台
-    npm run make -- 002 --max-cost 30      出图费用上限（默认 20 元）
-    npm run make -- 002 --images 12        新写分镜时整集用 12 张图（不加就约每 30 秒一张）
-    npm run make -- 002 --refs             出图带参考图：先画角色定妆图，人物前后更一致（每张图多约 0.05 元）
+    npm run make -- 002 --rate=-10%        还没准备过时用这个语速
 
-已经完成的步骤会跳过（已有分镜、已有图片），中途中断后重新运行即可接着做。
+已经完成的步骤会跳过（准备过了、已有画面），中途中断后重新运行即可接着做。
 """
 from __future__ import annotations
 
 import argparse
-import math
 import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_episode as be  # noqa: E402
-import gen_images as gi  # noqa: E402
-import gen_storyboard as gs  # noqa: E402
+import gen_image as gi  # noqa: E402
+import prepare as pp  # noqa: E402
 import render as rd  # noqa: E402
 from api_common import llm_settings, missing_llm_vars  # noqa: E402
 from envfile import load_env  # noqa: E402
@@ -35,153 +31,73 @@ def stage(n: int, title: str) -> None:
     print(f"\n========== [{n}/4] {title} ==========", flush=True)
 
 
-def image_args(args: argparse.Namespace) -> argparse.Namespace:
-    return argparse.Namespace(
-        episode=args.episode, provider=args.provider, only=None, force=False, compare=False,
-        yes=True, dry_run=False, auto_fix=True, max_cost=args.max_cost, workers=args.workers,
-        keep_png=False, rebuild=False, refs=args.refs,
-    )
-
-
-def missing_images(episode: str) -> list[dict]:
-    ep_dir = be.EPISODES_DIR / episode
-    sb = be.load_storyboard(ep_dir / "storyboard.json")
-    be.validate(sb)
-    return [sc for sc in sb["scenes"] if be.is_own_image(sc)
-            and not be.find_image(ep_dir, episode, sc["id"])]
-
-
-def check_prompts(episode: str, missing: list[dict]) -> None:
-    if missing and not any((sc.get("prompt") or "").strip() for sc in missing):
-        be.die(
-            f"分镜里还没有出图提示词（可能是 npm run voice 生成的草稿），没法自动出图。\n"
-            f"  可以运行 npm run storyboard -- {episode} --force 让大模型重写分镜，或者让 AI 助手补上提示词，再重新运行。"
-        )
-
-
-def check_style(episode: str, missing: list[dict]) -> None:
-    if not missing:
-        return
-    sb = be.load_storyboard(be.EPISODES_DIR / episode / "storyboard.json")
-    if not (sb.get("imageStyle") or "").strip():
-        be.die(
-            f"分镜里还没有画风（imageStyle 是空的），没法出图。\n"
-            f"  运行 npm run storyboard -- {episode} --style 让大模型按内容推荐一个，或者自己填写，再重新运行。"
-        )
-
-
-def file_duration(path: Path) -> float | None:
-    try:
-        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
-                             capture_output=True, text=True, check=True).stdout.strip()
-        return float(out)
-    except (subprocess.CalledProcessError, ValueError):
-        return None
+def prepared(episode: str) -> bool:
+    path = be.EPISODES_DIR / episode / be.EPISODE_FILE
+    return path.exists() and bool(str(be.load_episode(path).get("prompt") or "").strip())
 
 
 def main() -> None:
     be.fix_stdio()
-    parser = argparse.ArgumentParser(description="一键生成：文案 → 分镜 → 配音 → 出图 → 导出视频")
+    parser = argparse.ArgumentParser(description="一键生成：文案 → AI 准备 → 配音 → 出图 → 导出")
     parser.add_argument("episode", help="集数编号，例如 002")
     parser.add_argument("--script", help="文案 .md 路径（默认自动找 texts/ 里以集数编号开头的 .md）")
     parser.add_argument("--provider", help="生图平台：bailian 或 ark，默认读 .env 的 IMAGE_PROVIDER")
-    parser.add_argument("--max-cost", type=float, default=20.0, help="出图费用上限（元），预计超过时在花钱前停止，默认 20")
-    parser.add_argument("--output", help="成片保存位置，默认 out/<集数>.mp4")
-    parser.add_argument("--workers", type=int, default=2, help="出图时同时请求的数量（默认 2）")
-    parser.add_argument("--refs", action="store_true",
-                        help="出图时带参考图：先画角色定妆图，人物前后更一致；Seedream 5.5 每张参考图另收 0.05 元")
-    parser.add_argument("--voice", default="zh-CN-YunxiNeural", help="新写分镜时使用的配音音色")
-    parser.add_argument("--rate", default="+5%", help="新写分镜时使用的语速，如 +5%% 或 -10%%")
-    parser.add_argument("--images", type=int, help="新写分镜时，整集用这么多张图（不加就约每 30 秒一张）")
-    parser.add_argument("--fps", type=int, help=f"新写分镜时使用的帧率（15–60，默认 {be.DEFAULT_FPS}，也可在 .env 用 VIDEO_FPS 设置）")
+    parser.add_argument("--output", help="视频保存位置（.mp4），默认 out/<集数>.mp4；音频和封面放在同一个文件夹")
+    parser.add_argument("--voice", help="还没准备过时用的配音音色")
+    parser.add_argument("--rate", help="还没准备过时用的语速，如 -10%%（放慢时要写成 --rate=-10%%）")
     args = parser.parse_args()
     be.check_episode_id(args.episode)
-    be.check_fps(args.fps)
 
     load_env(be.ROOT)
     started = time.time()
     episode = args.episode
-    sb_path = be.EPISODES_DIR / episode / "storyboard.json"
-    output = Path(args.output).resolve() if args.output else be.OUT_DIR / f"{episode}.mp4"
+    output = Path(args.output).resolve() if args.output else None
 
     # ---- 预检：在花钱之前，把能检查的都检查一遍
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         be.die("没有找到 ffmpeg，请先安装（winget install Gyan.FFmpeg）")
     node = rd.node_or_die()
-    need_storyboard = not sb_path.exists()
-    md_path = gs.find_md(episode, args.script) if need_storyboard else None
-    if need_storyboard and llm_settings() is None:
-        be.die(f"第 {episode} 集还没有分镜，需要大模型来写：请在 .env 里填写 {'、'.join(missing_llm_vars())}。\n"
-               "  也可以先让 AI 助手写好分镜，再运行这个命令。")
-    missing = [] if need_storyboard else missing_images(episode)
-    check_prompts(episode, missing)
-    check_style(episode, missing)
-    if need_storyboard or missing:
-        gi.pick_providers(image_args(args))
-    if llm_settings() is None:
-        print("提示：没有配置大模型，出图被内容审核拦下时不会自动改写提示词")
+    md_path = be.find_script(episode, args.script)
+    if md_path is None or not md_path.exists():
+        be.die(be.missing_script(episode))
+    has_image = be.find_image(episode) is not None
+    need_prepare = not has_image and not prepared(episode)
+    if need_prepare and llm_settings() is None:
+        be.die(f"第 {episode} 集还没有画面提示词，需要大模型来写：请在 .env 里填写 {'、'.join(missing_llm_vars())}。\n"
+               "  也可以自己在 episode.json 里填写 prompt 和 imageStyle，再运行这个命令。")
+    if not has_image:
+        gi.pick_provider(args.provider)
 
-    stage(1, "写分镜")
-    stale_images = 0
-    if need_storyboard:
-        stale_images = gs.create_storyboard(episode, md_path, args.voice, args.rate, args.images, fps=args.fps)
-        check_style(episode, missing_images(episode))
+    stage(1, "AI 准备：读音、画面")
+    if need_prepare:
+        pp.prepare(episode, md_path, voice=args.voice, rate=args.rate)
     else:
-        redo = f"npm run storyboard -- {episode} --force" + (f" --images {args.images}" if args.images is not None else "")
-        only_new = [flag for flag, val in (("--images", args.images), ("--fps", args.fps)) if val is not None]
-        print(f"已有分镜 {be.rel(sb_path)}，跳过{'（' + '、'.join(only_new) + ' 只在新写分镜时生效）' if only_new else ''}。"
-              f"想让大模型重写，先运行 {redo}")
+        print("已经准备过了，跳过。想让大模型重新来一遍，运行 npm run ai -- " + episode + " --force")
 
     stage(2, "配音、字幕、时间线")
-    be.build(episode, verbose=False)
+    be.build(episode, args, verbose=False)
 
     stage(3, "出图")
-    missing = missing_images(episode)
-    check_prompts(episode, missing)
-    images_result = {"done": 0, "fixed": [], "spent": 0.0}
-    if missing:
-        images_result = gi.run(image_args(args))
+    image = {"done": False, "spent": 0.0, "fixed": False}
+    if has_image:
+        print("已经有画面了，跳过")
     else:
-        print("所有分镜都已经有图片，跳过")
+        image = gi.run(argparse.Namespace(episode=episode, provider=args.provider, force=False, dry_run=False,
+                                          rebuild=False))
 
-    stage(4, "导出视频")
-    info = be.build(episode, verbose=False, fill_missing=True)
-    if info["need"] and not info["have"]:
-        be.die("一张图片都没有生成成功，已停止，没有导出视频。请检查上面的出图报错")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    cover = output.with_name(f"{output.stem}-cover.jpg")
-    with rd.Bundle(episode, node) as bundle:  # 视频和封面共用一份打包
-        dur = float(bundle.timeline.get("duration") or 0)
-        fps_val = int(bundle.timeline.get("fps") or 30)
-        total_frames = max(1, math.ceil(dur * fps_val))
-        print(f"正在导出 {be.rel(output)}（约 {dur / 60:.1f} 分钟，{fps_val} fps，共 {total_frames} 帧）…", flush=True)
-        if not bundle.render(output):
-            be.die("导出视频失败，请查看上面的报错信息")
-        if not bundle.cover(cover):
-            print(f"注意：封面生成失败（视频不受影响），可以稍后运行 npm run cover -- {episode} 重试")
-            cover = None
+    stage(4, "导出视频、音频和封面")
+    result = rd.export(episode, output, node, args.script)
 
-    minutes = (time.time() - started) / 60
-    duration = file_duration(output)
+    video = result["video"]
     print("\n========== 完成 ==========")
-    print(f"成片：{be.rel(output)}（{output.stat().st_size / 1024 / 1024:.0f} MB"
-          + (f"，时长 {int(duration // 60)} 分 {duration % 60:.0f} 秒" if duration else "") + "）")
-    if cover:
-        print(f"封面：{be.rel(cover)}")
-    print(f"用时：{minutes:.1f} 分钟")
-    if images_result["done"]:
-        cost = f"，约 {images_result['spent']:.2f} 元" if images_result["spent"] else ""
-        sheets = f"（另画了 {images_result['sheets']} 张角色定妆图）" if images_result.get("sheets") else ""
-        print(f"本次出图：{images_result['done']} 张{sheets}{cost}（参考值，以平台账单为准）")
-    if images_result["fixed"]:
-        print(f"提示词被大模型改写后才通过审核的分镜：{', '.join(images_result['fixed'])}")
-    if info["filled"]:
-        ids = ",".join(info["filled"])
-        refs = " --refs" if args.refs else ""
-        print(f"注意：{', '.join(info['filled'])} 没能生成图片，成片里暂时用了相邻画面。"
-              f"修改这些分镜的 prompt 后，运行 npm run images -- {episode} --only {ids}{refs}，再运行 npm run render -- {episode}")
-    if stale_images:
-        be.warn_stale_images(episode, stale_images)
+    print(f"视频：{be.rel(video)}（{video.stat().st_size / 1024 / 1024:.0f} MB，{be.clock(result['duration'])}）")
+    print(f"纯音频：{be.rel(result['audio'])}")
+    print(f"封面：{'、'.join(be.rel(p) for p in result['covers'])}")
+    print(f"用时：{(time.time() - started) / 60:.1f} 分钟")
+    if image["done"]:
+        print("本次出图：1 张" + (f"，约 {image['spent']:.2f} 元（参考值，以平台账单为准）" if image["spent"] else ""))
+    if image["fixed"]:
+        print("画面提示词被大模型改写后才通过审核，新提示词已写回 episode.json")
 
 
 if __name__ == "__main__":

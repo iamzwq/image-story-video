@@ -1,36 +1,17 @@
-export type ImageScene = {
-  id: string;
-  type: "image";
-  start: number;
-  end: number;
-  /** public/ 下的相对路径；还没出图时为 null，长卷上这一段留空 */
-  image: string | null;
-  /** 章节数多于图片张数时，指向复用的主画面 id（长卷上共享同一幅画，不重复拼接） */
-  imageFrom?: string;
-  visual: string;
-  chapter: string | null;
-};
-
-export type ChapterScene = {
-  id: string;
-  type: "chapter";
-  start: number;
-  end: number;
-  kicker: string;
-  title: string;
-};
-
-export type Scene = ImageScene | ChapterScene;
-
 export type Caption = {
   text: string;
   start: number;
   end: number;
 };
 
+export type Chapter = {
+  title: string;
+  start: number;
+};
+
 /** 由 scripts/build_episode.py 生成的 public/episodes/<集数>/timeline.json，时间单位均为秒 */
 export type Timeline = {
-  version: number;
+  version: 2;
   episode: string;
   title: string;
   subtitle: string;
@@ -38,10 +19,14 @@ export type Timeline = {
   height: number;
   fps: number;
   duration: number;
+  /** 结尾画面和声音一起淡出的秒数 */
+  fadeOut: number;
+  /** 配音和氛围声混好的音频，public/ 下的相对路径 */
   audio: string;
-  bgm: { src: string; volume: number } | null;
-  scenes: Scene[];
+  /** 画面图片，public/ 下的相对路径；还没出图时为 null */
+  image: string | null;
   captions: Caption[];
+  chapters: Chapter[];
 };
 
 export type StoryProps = {

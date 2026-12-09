@@ -44,13 +44,7 @@ const trimSlash = (url: string) => url.trim().replace(/\/+$/, "");
 type Form = Record<string, string>;
 type ProviderKey = keyof typeof PROVIDERS;
 
-const describeModel = (m: ModelInfo) =>
-  [
-    m.price !== null ? `约 ${m.price.toFixed(2)} 元/张` : "单价未知",
-    m.refs
-      ? `支持参考图，人物前后更一致${m.refPrice ? `（每张参考图另收 ${m.refPrice} 元）` : ""}`
-      : "不支持参考图，人物前后一致性差一些",
-  ].join(" · ");
+const describeModel = (m: ModelInfo) => (m.price !== null ? `约 ${m.price.toFixed(2)} 元/张` : "单价未知");
 
 export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => {
   const [data, setData] = useState<Settings | null>(null);
@@ -259,7 +253,7 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
       <div className="flex flex-wrap gap-3">
         <Badge tone={data.ready.llm ? "ok" : "warn"} className="px-3 py-1 text-label [&_svg]:size-3.5">
           {data.ready.llm ? <Check strokeWidth={3} /> : <X strokeWidth={3} />}
-          {data.ready.llm ? "大模型已填写" : "大模型还没填写，没法写分镜"}
+          {data.ready.llm ? "大模型已填写" : "大模型还没填写，AI 没法准备读音和画面"}
         </Badge>
         <Badge tone={data.ready.image ? "ok" : "warn"} className="px-3 py-1 text-label [&_svg]:size-3.5">
           {data.ready.image ? <Check strokeWidth={3} /> : <X strokeWidth={3} />}
@@ -271,7 +265,7 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
         <div>
           <CardTitle><Bot />大模型</CardTitle>
           <p className="text-muted">
-            用来写分镜、推荐画风、设计人物、纠正读音，出图被审核拦下时也用它改写提示词。任何兼容 OpenAI 协议的服务都可以，写一集通常只要几分钱。
+            用来纠正读音、按故事设计画面，出图被审核拦下时也用它改写提示词。任何兼容 OpenAI 协议的服务都可以，一集通常只要几分钱。
           </p>
         </div>
         <div className="grid gap-4 md:grid-cols-3">
@@ -316,7 +310,7 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
         <div>
           <CardTitle><Images />生图</CardTitle>
           <p className="text-muted">
-            只需要填 API Key，接口地址和默认模型都已内置。两个平台都填了的话，选中的那个是默认平台。看重人物前后一致，选支持参考图的模型；只求便宜，z-image-turbo 也够用。
+            只需要填 API Key，接口地址和默认模型都已内置。两个平台都填了的话，选中的那个是默认平台。每集只出 1 张图，推荐效果最好的 Seedream 5.5。
           </p>
         </div>
         <RadioGroup
@@ -334,7 +328,7 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
           <CardTitle><HardDrive />数据目录</CardTitle>
           <p className="text-muted">
             {data.dataDir.custom
-              ? "文案、分镜、图片、配音和导出的成片都在这个文件夹里，定期备份它就行。"
+              ? "文案、各集的设置、画面、配音和导出的成片都在这个文件夹里，定期备份它就行。"
               : "现在和程序放在一起，在项目文件夹的 texts、public/episodes、out 里。想单独存放、方便备份，在 .env 里设置 DATA_DIR，见 README 的「数据目录」。"}
           </p>
         </div>

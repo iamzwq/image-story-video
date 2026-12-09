@@ -126,7 +126,7 @@ export const useStoredState = <T>(key: string, initial: T) => {
   return [value, setValue] as const;
 };
 
-// 跳转到另一页之后要显示的提示（例如新建视频后，写分镜没能开始的原因）
+// 跳转到另一页之后要显示的提示（例如新建视频后，AI 准备没能开始的原因）
 let flash: string | null = null;
 
 export const setFlash = (message: string) => {

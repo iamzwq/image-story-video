@@ -1,4 +1,4 @@
-import type { Stage, StoryboardOptions } from "./api";
+import type { Pauses, SoundOptions, Stage } from "./api";
 import type { Tone } from "./components/ui";
 
 export const VOICES = [
@@ -13,21 +13,46 @@ export const VOICES = [
 export const RATES = ["-10%", "-5%", "+0%", "+5%", "+10%", "+15%", "+20%"];
 
 export const rateLabel = (rate: string) =>
-  rate === "+0%" ? "正常语速" : rate === "+5%" ? "+5%（默认，稍快）" : rate.startsWith("-") ? `${rate}（慢一点）` : rate;
+  rate === "+0%" ? "正常语速（默认）" : rate.startsWith("-") ? `${rate}（慢一点）` : rate;
 
 export const STAGES: Record<Stage, { label: string; tone: Tone }> = {
-  script: { label: "待写分镜", tone: "muted" },
-  draft: { label: "分镜草稿", tone: "warn" },
-  images: { label: "待出图", tone: "warn" },
+  script: { label: "待准备", tone: "muted" },
+  image: { label: "待出图", tone: "warn" },
   ready: { label: "可导出", tone: "accent" },
   done: { label: "已完成", tone: "ok" },
 };
 
-export const DEFAULT_OPTIONS: StoryboardOptions = {
+// 和 scripts/build_episode.py 的 DEFAULT_VOICE、DEFAULT_RATE 一致；新建的一集默认不加氛围声
+export const DEFAULT_OPTIONS: SoundOptions = {
   voice: "zh-CN-YunxiNeural",
-  rate: "+5%",
-  images: null,
+  rate: "+0%",
+  ambience: null,
 };
+
+// 打开氛围声时的默认值，和 build_episode.py 的 DEFAULT_AMBIENCE 一致
+export const DEFAULT_AMBIENCE = { noise: "brown", level: -18 } as const;
+
+export const NOISES = [
+  { value: "none", label: "不要" },
+  { value: "brown", label: "棕噪" },
+  { value: "pink", label: "粉噪" },
+] as const;
+
+export const NOISE_NOTE = "垫在配音下面的轻微底噪：棕噪低沉，像远处的瀑布；粉噪柔和，像细雨。由程序生成，没有版权问题";
+
+// 氛围声比人声低多少 LU
+export const LEVELS = [
+  { value: -24, label: "很轻" },
+  { value: -18, label: "轻" },
+  { value: -12, label: "明显" },
+];
+
+// 句间、段落、章节停顿的几档预设；开头和结尾的停顿不变
+export const PACES: { value: string; label: string; pauses: Required<Pauses> }[] = [
+  { value: "tight", label: "紧凑", pauses: { start: 0.5, line: 0.25, paragraph: 0.45, chapter: 0.8, end: 1.5 } },
+  { value: "normal", label: "标准", pauses: { start: 0.5, line: 0.35, paragraph: 0.6, chapter: 1, end: 1.5 } },
+  { value: "relaxed", label: "舒缓", pauses: { start: 0.5, line: 0.6, paragraph: 1.2, chapter: 2, end: 1.5 } },
+];
 
 export const PROVIDERS = {
   ark: {

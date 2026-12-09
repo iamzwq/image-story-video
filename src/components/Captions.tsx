@@ -1,9 +1,12 @@
 import React from "react";
 import { interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { SANS } from "../fonts";
+import { textWidth } from "../text";
 import type { Caption } from "../types";
 
-const clamp = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
+// 和 scripts/build_episode.py 里的 CAPTION_SIZE、CAPTION_WIDTH 一致：导出时字幕由 ffmpeg 按同样的数值烧在画面正中
+const CAPTION_SIZE = 56;
+const CAPTION_WIDTH = 0.84;
 
 const findActive = (captions: Caption[], t: number) => {
   let lo = 0;
@@ -21,8 +24,7 @@ const findActive = (captions: Caption[], t: number) => {
   return found >= 0 && t < captions[found].end ? found : -1;
 };
 
-const textWidth = (s: string) => [...s].reduce((w, ch) => w + (ch.charCodeAt(0) < 128 ? 0.55 : 1), 0);
-
+// 暖白色、柔和的深色描边，淡入出现，不跳动
 export const Captions: React.FC<{ captions: Caption[] }> = ({ captions }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -32,19 +34,17 @@ export const Captions: React.FC<{ captions: Caption[] }> = ({ captions }) => {
   }
   const caption = captions[index];
   const unit = Math.min(width, height) / 1080;
-  const maxWidth = width * 0.7;
   // 一条字幕始终保持一行：字数多时自动缩小字号
-  const fontSize = Math.min(56 * unit, maxWidth / Math.max(textWidth(caption.text), 1));
-  const local = frame - Math.round(caption.start * fps);
+  const fontSize = Math.min(CAPTION_SIZE * unit, (width * CAPTION_WIDTH) / Math.max(textWidth(caption.text), 1));
+  const local = frame / fps - caption.start;
 
   return (
     <div
       style={{
         position: "absolute",
-        left: 0,
-        right: 0,
-        bottom: height * 0.08,
+        inset: 0,
         display: "flex",
+        alignItems: "center",
         justifyContent: "center",
       }}
     >
@@ -53,15 +53,14 @@ export const Captions: React.FC<{ captions: Caption[] }> = ({ captions }) => {
           fontFamily: SANS,
           fontWeight: 700,
           fontSize,
-          lineHeight: 1.3,
+          lineHeight: 1.45,
           letterSpacing: unit,
-          color: "#ffffff",
+          color: "rgba(247,240,230,0.92)",
           whiteSpace: "nowrap",
-          WebkitTextStroke: `${Math.round(fontSize * 0.16)}px rgba(0,0,0,0.9)`,
+          WebkitTextStroke: `${6 * unit}px rgba(0,0,0,0.75)`,
           paintOrder: "stroke fill",
-          textShadow: `0 ${4 * unit}px ${12 * unit}px rgba(0,0,0,0.55)`,
-          opacity: interpolate(local, [0, 3], [0, 1], clamp),
-          transform: `scale(${interpolate(local, [0, 4], [0.94, 1], clamp)})`,
+          textShadow: `0 0 ${4 * unit}px rgba(0,0,0,0.6)`,
+          opacity: interpolate(local, [0, 0.15], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }),
         }}
       >
         {caption.text}

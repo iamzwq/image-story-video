@@ -1,7 +1,7 @@
 {
   "name": "image-story-video",
   "version": "1.0.0",
-  "description": "配音驱动的图文口播视频：文案 → 配音 → 字幕/分镜时间线 → Remotion 渲染",
+  "description": "配音驱动的图文口播视频：文案 → AI 纠正读音、设计画面 → 配音 → 一张竖版插画 + 字幕 → MP4、纯音频和封面",
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
@@ -9,12 +9,11 @@
     "web:dev": "vite --config web/vite.config.mts",
     "dev": "uv run scripts/preview.py",
     "make": "uv run scripts/make_video.py",
-    "storyboard": "uv run scripts/gen_storyboard.py",
+    "ai": "uv run scripts/prepare.py",
     "voice": "uv run scripts/build_episode.py",
-    "images": "uv run scripts/gen_images.py",
+    "image": "uv run scripts/gen_image.py",
     "cover": "uv run scripts/make_cover.py",
     "render": "uv run scripts/render.py",
-    "still": "uv run scripts/render.py --still",
     "lint": "tsc"
   },
   "dependencies": {
