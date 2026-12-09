@@ -169,22 +169,26 @@ class Bundle:
         return done
 
 
-def encode(episode: str, timeline: dict, backdrop: Path, output: Path) -> None:
-    """背景图 + 字幕 + 音频 → MP4。ffmpeg 在临时文件夹里运行，字幕和字体都用相对路径（Windows 盘符的冒号写进滤镜要转义）。"""
+def encode(episode: str, timeline: dict, backdrop: Path, cover: Path, output: Path) -> None:
+    """背景图 + 字幕 + 音频 → MP4，第一帧换成 9:16 封面（平台默认取第一帧当封面时就是它）。
+    ffmpeg 在临时文件夹里运行，字幕和字体都用相对路径（Windows 盘符的冒号写进滤镜要转义）。"""
     ep_dir = be.EPISODES_DIR / episode
     duration = float(timeline["duration"])
     fade = float(timeline.get("fadeOut") or 0)
     work = backdrop.parent
     shutil.copyfile(ep_dir / "captions.ass", work / "captions.ass")
+    shutil.copyfile(cover, work / "cover.jpg")
     place(CAPTION_FONT_FILE, work / "fonts" / CAPTION_FONT_FILE.name)
     fade_out = f",fade=t=out:st={duration - fade:.3f}:d={fade:.3f}" if fade > 0 else ""
-    # 背景只有一帧：先转成 YUV 再循环，比每帧都解码、转换一遍快很多
-    vf = (f"format=yuv420p,loop=loop=-1:size=1:start=0,setpts=N/{be.FPS}/TB,"
-          f"ass=captions.ass:fontsdir=fonts{fade_out}")
+    # 背景只有一帧：先转成 YUV 再循环，比每帧都解码、转换一遍快很多。封面只盖在第 0 帧上，总时长和字幕时间都不变
+    graph = (f"[0:v]format=yuv420p,loop=loop=-1:size=1:start=0,setpts=N/{be.FPS}/TB,"
+             f"ass=captions.ass:fontsdir=fonts[bg];"
+             f"[1:v]scale={be.SIZE[0]}:{be.SIZE[1]},format=yuv420p[cv];"
+             f"[bg][cv]overlay=enable='eq(n\\,0)'{fade_out}[v]")
     tmp = output.with_name(f".{output.stem}.tmp{output.suffix}")
     cmd = ["ffmpeg", "-v", "error", "-y", "-nostats", "-progress", "pipe:1",
-           "-framerate", str(be.FPS), "-i", backdrop.name, "-i", str(ep_dir / be.AUDIO_FILE),
-           "-vf", vf, "-map", "0:v", "-map", "1:a", "-t", f"{duration:.3f}", "-r", str(be.FPS),
+           "-framerate", str(be.FPS), "-i", backdrop.name, "-i", "cover.jpg", "-i", str(ep_dir / be.AUDIO_FILE),
+           "-filter_complex", graph, "-map", "[v]", "-map", "2:a", "-t", f"{duration:.3f}", "-r", str(be.FPS),
            "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", CRF, "-g", str(be.FPS * 10),
            "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(tmp)]
     print(f"正在编码 {be.rel(output)}（{be.clock(duration)}）…", flush=True)
@@ -226,7 +230,7 @@ def export(episode: str, output: Path | None = None, node: str | None = None, sc
         if not bundle.still("backdrop", backdrop):
             be.die("渲染视频背景失败，请查看上面的报错信息")
         covers = bundle.covers(stem)
-        encode(episode, timeline, backdrop, output)
+        encode(episode, timeline, backdrop, covers[0], output)
     audio = output.with_suffix(".m4a")
     tmp = audio.with_name(f".{audio.name}.tmp")
     shutil.copyfile(be.EPISODES_DIR / episode / be.AUDIO_FILE, tmp)
