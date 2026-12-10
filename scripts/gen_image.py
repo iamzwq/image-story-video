@@ -33,8 +33,8 @@ import build_episode as be  # noqa: E402
 from api_common import ApiError, LLMError, chat, classify_error, download, llm_settings, post_json  # noqa: E402
 from envfile import env, load_env  # noqa: E402
 
-# 生图分辨率：9:16 竖图 1152×2048，约 236 万像素，在 Seedream 按 ≤2.61MP 计费的档位里
-GEN_SIZE = (1152, 2048)
+# 生图分辨率在 config/defaults.json 的 poster.imageSize：9:16 竖图 1152×2048，约 236 万像素，在 Seedream 按 ≤2.61MP 计费的档位里
+GEN_SIZE = be.POSTER_SIZE
 # qwen-image-3.0-pro 输出面积 ≤225 万像素按 1K 档计费（0.25 元），超过按 2K 档（0.5 元），所以把尺寸控制在 1K 档以内
 QWEN_PRO_1K_PIXELS = 2_250_000
 # 2026-11 官网价格（元/张），只用于显示参考费用
@@ -148,17 +148,21 @@ class Provider:
 
 
 def configured_providers(get: Callable[..., str] = env) -> dict[str, Provider]:
-    """已经填了 Key 的生图平台。get(变量名, 默认值) 读取配置，默认读环境变量（网页版传入它读到的设置）。"""
+    """已经填了 Key 的生图平台。get(变量名, 默认值) 读取配置，默认读环境变量（网页版传入它读到的设置）。
+    没填模型和接口地址时用 config/defaults.json 里 imageProviders 的默认值。"""
     found: dict[str, Provider] = {}
+    defaults = be.CONFIG["imageProviders"]
     if get("DASHSCOPE_API_KEY"):
+        d = defaults["bailian"]
         found["bailian"] = Provider(
-            "bailian", get("DASHSCOPE_IMAGE_MODEL", "z-image-turbo"), get("DASHSCOPE_API_KEY"),
-            get("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com").rstrip("/"),
+            "bailian", get("DASHSCOPE_IMAGE_MODEL", d["model"]), get("DASHSCOPE_API_KEY"),
+            get("DASHSCOPE_BASE_URL", d["baseUrl"]).rstrip("/"),
         )
     if get("ARK_API_KEY"):
+        d = defaults["ark"]
         found["ark"] = Provider(
-            "ark", get("ARK_IMAGE_MODEL", "doubao-seedream-5-5-261028"), get("ARK_API_KEY"),
-            get("ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3").rstrip("/"),
+            "ark", get("ARK_IMAGE_MODEL", d["model"]), get("ARK_API_KEY"),
+            get("ARK_BASE_URL", d["baseUrl"]).rstrip("/"),
         )
     return found
 

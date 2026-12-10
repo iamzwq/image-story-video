@@ -1,6 +1,7 @@
 import React from "react";
 import { CalculateMetadataFunction, Composition, staticFile, Still } from "remotion";
 import { Backdrop } from "./Backdrop";
+import { CONFIG } from "./config";
 import { Cover } from "./Cover";
 import episodeList from "./episodes.json";
 import { StoryVideo } from "./StoryVideo";
@@ -35,14 +36,10 @@ const withTimeline: CalculateMetadataFunction<StoryProps> = async ({ props, abor
   props: { ...props, timeline: await loadTimeline(props.episode, abortSignal) },
 });
 
-// 封面的三种比例：9:16 是主封面，3:4 给竖版缩略图，1:1 给播客、音频平台
-const COVERS = [
-  { id: "cover", width: 1080, height: 1920 },
-  { id: "cover-3x4", width: 1080, height: 1440 },
-  { id: "cover-1x1", width: 1080, height: 1080 },
-];
+// 封面的 id 和尺寸在 config/defaults.json 的 covers：9:16 是主封面，3:4 给竖版缩略图，1:1 给播客、音频平台
+const { video, covers: COVERS } = CONFIG;
 
-// 每一集对应一个预览视频（如 ep001）、一张视频背景（ep001-backdrop）和三张封面，列表由 npm run voice 自动写入 src/episodes.json
+// 每一集对应一个预览视频（如 ep001）、一张视频背景（ep001-backdrop）和几张封面，列表由 npm run voice 自动写入 src/episodes.json
 export const RemotionRoot: React.FC = () => {
   return (
     <>
@@ -54,17 +51,17 @@ export const RemotionRoot: React.FC = () => {
               id={`ep${ep.id}`}
               component={StoryVideo}
               durationInFrames={300}
-              fps={24}
-              width={1080}
-              height={1920}
+              fps={video.fps}
+              width={video.width}
+              height={video.height}
               defaultProps={defaultProps}
               calculateMetadata={calculateMetadata}
             />
             <Still
               id={`ep${ep.id}-backdrop`}
               component={Backdrop}
-              width={1080}
-              height={1920}
+              width={video.width}
+              height={video.height}
               defaultProps={defaultProps}
               calculateMetadata={withTimeline}
             />

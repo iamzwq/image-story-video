@@ -48,7 +48,7 @@ import {
   Textarea,
 } from "./components/ui";
 import type { Tone } from "./components/ui";
-import { DEFAULT_OPTIONS, PACES } from "./constants";
+import { coverLabel, DEFAULT_OPTIONS, MAX_POSTER_TITLE, PACES } from "./constants";
 import { takeFlash, useLeaveGuard, usePageRefresh } from "./hooks";
 import { JobPanel } from "./JobPanel";
 import { cn } from "./lib/cn";
@@ -606,11 +606,11 @@ const PictureCard: React.FC<{
         </div>
         <div className="flex min-w-0 flex-col gap-3.5">
           <div className="grid gap-3.5 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-            <Field label="海报标题" hint="AI 会把它写进画面，最多 8 个字；空着就不写字">
+            <Field label="海报标题" hint={`AI 会把它写进画面，最多 ${MAX_POSTER_TITLE} 个字；空着就不写字`}>
               <Input
                 value={draft.posterTitle ?? ""}
                 disabled={locked}
-                maxLength={8}
+                maxLength={MAX_POSTER_TITLE}
                 placeholder="例如：完璧归赵"
                 onChange={(e) => onUpdate((s) => ({ ...s, posterTitle: e.target.value }))}
               />
@@ -947,7 +947,6 @@ const DownloadLinks: React.FC<{ detail: EpisodeDetail }> = ({ detail }) => {
   if (!video) {
     return null;
   }
-  const coverNames: Record<string, string> = { "-cover.jpg": "封面", "-cover-3x4.jpg": "封面 3:4", "-cover-1x1.jpg": "封面 1:1" };
   return (
     <>
       <a className={buttonClass({ variant: "link" })} href={downloadUrl(video.url, `${detail.title}.mp4`)}>
@@ -961,7 +960,7 @@ const DownloadLinks: React.FC<{ detail: EpisodeDetail }> = ({ detail }) => {
         </a>
       ) : null}
       {covers.map((c) => {
-        const label = coverNames[c.name.slice(detail.id.length)] ?? c.name;
+        const label = coverLabel(detail.id, c.name);
         return (
           <a key={c.name} className={buttonClass({ variant: "link" })} href={downloadUrl(c.url, `${detail.title}-${label}.jpg`)}>
             <ImageDown />

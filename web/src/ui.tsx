@@ -1,10 +1,11 @@
 import { ArrowRight, Volume2 } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
+import type { Noise } from "../../src/config";
 import type { Ambience, EpisodeSummary } from "./api";
 import { isActive } from "./api";
 import { Badge, Button, Field, Hint, Segmented, Select, Spinner } from "./components/ui";
 import { cn } from "./lib/cn";
-import { DEFAULT_AMBIENCE, LEVELS, NOISE_NOTE, NOISES, RATES, rateLabel, STAGES, VOICES } from "./constants";
+import { DEFAULT_AMBIENCE, LEVELS, NOISE_NOTE, NOISES, RATES, rateLabel, STAGES, voiceLabel, VOICES } from "./constants";
 
 /** 「去设置 →」链接 */
 export const SettingsLink: React.FC<{ onClick?: () => void }> = ({ onClick }) => (
@@ -55,7 +56,7 @@ export const VoicePicker: React.FC<{
     a.play().catch(() => undefined);
   };
 
-  const voices = VOICES.map((v) => ({ value: v.id, label: `${v.name}：${v.note}` }));
+  const voices = VOICES.map((v) => ({ value: v.id, label: voiceLabel(v) }));
   if (!VOICES.some((v) => v.id === voice)) {
     voices.push({ value: voice, label: voice });
   }
@@ -108,7 +109,7 @@ export const AmbienceFields: React.FC<{
           value={ambience?.noise ?? "none"}
           disabled={disabled}
           options={NOISES.map((n) => ({ value: n.value, label: n.label }))}
-          onChange={(v) => onChange(v === "none" ? null : { noise: v as "brown" | "pink", level })}
+          onChange={(v) => onChange(v === "none" ? null : { noise: v as Noise, level })}
         />
         {ambience ? (
           <Segmented

@@ -1,0 +1,40 @@
+{
+  "_comment": "Python 脚本（scripts/build_episode.py 读进来）、网页（web/src/constants.ts）和视频模板（src/）共用的默认值，改这里两边一起生效。只影响新建的一集：已有的 episode.json 里存的是具体数值",
+  "video": { "width": 1080, "height": 1920, "fps": 24 },
+  "voice": { "default": "zh-CN-YunxiNeural", "rate": "+5%" },
+  "pauses": {
+    "_comment": "停顿（秒）：start 开头、line 同一段里的两句之间、paragraph 段落之间、chapter 章节前后、end 讲完以后；网页上的三档就是这里的 presets",
+    "default": "normal",
+    "presets": {
+      "tight": { "start": 0.5, "line": 0.25, "paragraph": 0.45, "chapter": 0.8, "end": 1.5 },
+      "normal": { "start": 0.5, "line": 0.35, "paragraph": 0.6, "chapter": 1.0, "end": 1.5 },
+      "relaxed": { "start": 0.5, "line": 0.6, "paragraph": 1.2, "chapter": 2.0, "end": 1.5 }
+    }
+  },
+  "ambience": {
+    "_comment": "新建的一集默认不加氛围声；defaultOn 是打开时的默认值，level 是比人声低多少 LU",
+    "noises": ["brown", "pink"],
+    "defaultOn": { "noise": "brown", "level": -18 },
+    "levelRange": [-40, -6]
+  },
+  "caption": {
+    "_comment": "以 1080 宽的竖屏为准：size 字号（CSS 像素，字多时缩小保证一行）、maxWidth 一行最宽占画面宽度的比例、y 字幕中心在画面高度的位置",
+    "size": 56,
+    "maxWidth": 0.84,
+    "y": 0.62
+  },
+  "covers": [
+    { "id": "cover", "width": 1080, "height": 1920 },
+    { "id": "cover-3x4", "width": 1080, "height": 1440 },
+    { "id": "cover-1x1", "width": 1080, "height": 1080 }
+  ],
+  "poster": {
+    "_comment": "imageSize 是出图尺寸：9:16、约 236 万像素，在 Seedream 按 2.61MP 以内计费（0.13 元）的档位里；maxTitle 是画进图里的标题最多几个字",
+    "imageSize": [1152, 2048],
+    "maxTitle": 8
+  },
+  "imageProviders": {
+    "ark": { "model": "doubao-seedream-5-5-261028", "baseUrl": "https://ark.cn-beijing.volces.com/api/v3" },
+    "bailian": { "model": "z-image-turbo", "baseUrl": "https://dashscope.aliyuncs.com" }
+  }
+}

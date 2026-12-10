@@ -1,13 +1,12 @@
 import React from "react";
 import { interpolate, useCurrentFrame, useVideoConfig } from "remotion";
+import { CONFIG } from "../config";
 import { SANS } from "../fonts";
 import { textWidth } from "../text";
 import type { Caption } from "../types";
 
-// 和 scripts/build_episode.py 里的 CAPTION_SIZE、CAPTION_WIDTH、CAPTION_Y 一致：导出时字幕由 ffmpeg 按同样的数值烧进画面
-const CAPTION_SIZE = 56;
-const CAPTION_WIDTH = 0.84;
-const CAPTION_Y = 0.62;
+// 字号、最宽比例、位置都在 config/defaults.json 的 caption：导出时 ffmpeg 按同样的数值把字幕烧进画面
+const { size: CAPTION_SIZE, maxWidth: CAPTION_WIDTH, y: CAPTION_Y } = CONFIG.caption;
 
 const findActive = (captions: Caption[], t: number) => {
   let lo = 0;

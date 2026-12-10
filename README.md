@@ -117,6 +117,7 @@ npm run web
 | `texts/<集数>.标题——副标题.md` | 口播文案，台词直接从这里读 |
 | `public/episodes/<集数>/` | `episode.json` 是这一集的设置（音色、语速、停顿、读音、氛围声、画风和画面描述，网页上改的都存在这里），`image.jpg` 是画面，其余是自动生成的音频、时间线和字幕 |
 | `out/` | 导出的视频、纯音频和封面 |
+| `config/defaults.json` | 脚本、网页和视频模板共用的默认值：成片尺寸和帧率、默认音色语速、停顿三档、氛围声、字幕字号和位置、封面尺寸、出图尺寸、海报标题字数、生图平台的默认模型。改这里两边一起生效，只影响新建的一集 |
 | `scripts/` | 一键生成、AI 准备、配音、出图、导出等脚本，命令见 [docs/cli.md](docs/cli.md) |
 | `web/` | 网页版：`server.py` 是后台，`src/` 是网页（React + Tailwind CSS） |
 | `src/` | Remotion 模板：视频背景在 `Backdrop.tsx`，封面在 `Cover.tsx`，网页预览在 `StoryVideo.tsx` |

@@ -68,10 +68,13 @@ SECRET_KEYS = {"LLM_API_KEY", "DASHSCOPE_API_KEY", "ARK_API_KEY"}
 # 接口地址和它的 Key：换了地址就要重新填 Key，免得把原来的 Key 发给别的网站
 KEY_FOR_URL = {"LLM_BASE_URL": "LLM_API_KEY", "ARK_BASE_URL": "ARK_API_KEY", "DASHSCOPE_BASE_URL": "DASHSCOPE_API_KEY"}
 LLM_KEYS = ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL")
-# 设置页列出的生图模型（也可以填其他模型名），单价取自 gen_image.py
+# 设置页列出的生图模型（也可以填其他模型名），第一个是 config/defaults.json 里的默认模型，单价取自 gen_image.py
+_DEFAULT_MODELS = {k: v["model"] for k, v in be.CONFIG["imageProviders"].items()}
 MODEL_CHOICES = {
-    "bailian": ("DASHSCOPE_IMAGE_MODEL", ["z-image-turbo", "qwen-image-3.0", "qwen-image-3.0-pro", "qwen-image-2.1-turbo"]),
-    "ark": ("ARK_IMAGE_MODEL", ["doubao-seedream-5-5-261028", "doubao-seedream-5-0-flash-260915"]),
+    "bailian": ("DASHSCOPE_IMAGE_MODEL", list(dict.fromkeys(
+        [_DEFAULT_MODELS["bailian"], "z-image-turbo", "qwen-image-3.0", "qwen-image-3.0-pro", "qwen-image-2.1-turbo"]))),
+    "ark": ("ARK_IMAGE_MODEL", list(dict.fromkeys(
+        [_DEFAULT_MODELS["ark"], "doubao-seedream-5-5-261028", "doubao-seedream-5-0-flash-260915"]))),
 }
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 EP_RE = be.EPISODE_RE
@@ -399,7 +402,7 @@ def image_names(files: dict[str, tuple[int, int]]) -> list[str]:
     return [n for n in files if n.lower() in names]
 
 
-COVER_SUFFIXES = ("-cover", "-cover-3x4", "-cover-1x1")
+COVER_SUFFIXES = tuple(f"-{c['id']}" for c in be.COVERS)
 
 
 def out_names(ep: str) -> list[str]:
@@ -877,7 +880,7 @@ def api_test_llm(req: Request) -> dict:
 
 @route("GET", r"/api/voice-sample")
 def api_voice_sample(req: Request) -> Binary:
-    return Binary(voice_sample(req.query.get("voice", ""), req.query.get("rate", "+0%")), "audio/mpeg")
+    return Binary(voice_sample(req.query.get("voice", ""), req.query.get("rate", be.DEFAULT_RATE)), "audio/mpeg")
 
 
 @route("GET", r"/api/episodes")

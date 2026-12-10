@@ -64,24 +64,24 @@ REGISTRY = ROOT / "src" / "episodes.json"
 EPISODE_FILE = "episode.json"
 AUDIO_FILE = "audio.m4a"
 IMAGE_STEM = "image"  # 画面图片：public/episodes/<集数>/image.jpg（也可以是 png、webp）
+# 两边共用的默认值（成片尺寸、音色、停顿、氛围声、字幕、封面、出图尺寸等）都在 config/defaults.json，网页和视频模板也读它
+CONFIG = json.loads((ROOT / "config" / "defaults.json").read_text(encoding="utf-8"))
 SAMPLE_RATE = 24000
-FPS = 24  # 画面是静止的，帧率只影响字幕淡入是否顺滑
+FPS = CONFIG["video"]["fps"]  # 画面是静止的，帧率只影响字幕淡入是否顺滑
 CLIP_CACHE_VERSION = 1  # 改了 trim_silence 的裁剪规则就加一，让缓存里每句配音的时长重新计算
 MIX_VERSION = 1  # 改了 mix_audio 的混音方式就加一，让 audio.m4a 重新生成
 EPISODE_RE = re.compile(r"[A-Za-z0-9-]+")
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
-SIZE = (1080, 1920)  # 成片固定竖屏 9:16
+SIZE = (CONFIG["video"]["width"], CONFIG["video"]["height"])
 ASPECT_HINT = "竖版9:16构图"
-DEFAULT_VOICE = "zh-CN-YunxiNeural"
-DEFAULT_RATE = "+0%"
-# 停顿（秒）：start 开头、line 同一段里的两句之间、paragraph 段落之间、chapter 章节前后、end 讲完以后
-DEFAULT_PAUSES = {"start": 0.5, "line": 0.35, "paragraph": 0.6, "chapter": 1.0, "end": 1.5}
+DEFAULT_VOICE = CONFIG["voice"]["default"]
+DEFAULT_RATE = CONFIG["voice"]["rate"]
+DEFAULT_PAUSES = dict(CONFIG["pauses"]["presets"][CONFIG["pauses"]["default"]])
 MAX_PAUSE = 30.0
 # 氛围声由 ffmpeg 现场生成，没有版权问题：brown 棕噪（低沉，像远处的瀑布）、pink 粉噪（柔和，像细雨）
-NOISES = ("brown", "pink")
-# 打开氛围声时的默认值，level 是比人声低多少 LU；新建的一集默认不加氛围声
-DEFAULT_AMBIENCE = {"noise": "brown", "level": -18}
-AMBIENCE_LEVELS = (-40.0, -6.0)
+NOISES = tuple(CONFIG["ambience"]["noises"])
+DEFAULT_AMBIENCE = dict(CONFIG["ambience"]["defaultOn"])
+AMBIENCE_LEVELS = tuple(float(v) for v in CONFIG["ambience"]["levelRange"])
 TARGET_LUFS = -16.0  # 人声的响度目标，和常见短视频平台的音量差不多；双声道成片的响度和它一样
 TRUE_PEAK = -3.0  # 给 AAC 编码的峰值过冲留余量，避免成片削波
 FADE_OUT = 1.5  # 讲完以后画面和声音淡出的秒数（不超过结尾停顿，不会盖住人声）
@@ -92,15 +92,17 @@ LEGACY_NO_TEXT = "，画面中不要出现任何文字、字母、题款、印�
 # 海报构图：主体和标题在上半部，正中偏下留给字幕（CAPTION_Y）
 POSTER_LAYOUT = ("电影海报式的主视觉构图：一个醒目的视觉中心，前景、中景、远景层次分明，光影有戏剧性；"
                  "主体和标题集中在画面上半部，画面中部偏下到底部是色调统一、相对简洁的延伸背景")
-MAX_POSTER_TITLE = 8  # 画进图里的海报标题最多几个字，太长容易写错
+MAX_POSTER_TITLE = CONFIG["poster"]["maxTitle"]  # 画进图里的海报标题最多几个字，太长容易写错
+POSTER_SIZE = tuple(CONFIG["poster"]["imageSize"])
+COVERS = CONFIG["covers"]  # 三张封面，文件名是 <集数>-<id>.jpg，Remotion 里是 ep<集数>-<id>
 # 负面提示词：只有支持它的生图接口（如千问生图）会用到，也可以粘贴到网页工具的「不希望出现」一栏
 DEFAULT_NEGATIVE = "水印，印章，签名，标志，边框，低画质，模糊，畸形的手，错别字"
 
 CAPTION_MAX = 15  # 每条字幕最多显示的字数
-# 字幕样式（以 1080 宽的竖屏为准）。网页预览的 src/components/Captions.tsx 用同样的数值
-CAPTION_SIZE = 56  # 字号（CSS 像素）；字多时缩小，保证一条字幕始终一行
-CAPTION_WIDTH = 0.84  # 一行字幕最宽占画面宽度的比例
-CAPTION_Y = 0.62  # 字幕中心在画面高度的哪里：正中偏下，避开海报上半部的主体和标题
+# 字幕样式，网页预览的 src/components/Captions.tsx 也读这几个值
+CAPTION_SIZE = CONFIG["caption"]["size"]
+CAPTION_WIDTH = CONFIG["caption"]["maxWidth"]
+CAPTION_Y = CONFIG["caption"]["y"]
 # libass 的字号是字体的行高（思源黑体约 1.448 倍字身），换算成和 CSS 一样大的字
 ASS_FONT_SCALE = 1.448
 CAPTION_FONT = "Noto Sans SC"  # public/fonts/NotoSansSC-Bold.otf 的字体名

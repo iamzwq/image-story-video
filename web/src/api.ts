@@ -1,6 +1,8 @@
+import type { Noise } from "../../src/config";
+import { CONFIG } from "../../src/config";
 import type { Timeline } from "../../src/types";
 
-export type Ambience = { noise: "brown" | "pink"; level: number } | null;
+export type Ambience = { noise: Noise; level: number } | null;
 
 export type Pauses = { start?: number; line?: number; paragraph?: number; chapter?: number; end?: number };
 
@@ -171,7 +173,7 @@ export const speakableChars = (text: string) => text.match(/[\p{L}\p{N}]/gu)?.le
 const CHARS_PER_SECOND = 4.3;
 
 /** 估算配音时长。rate 是配音语速，例如 "+0%"、"-10%" */
-export const speechSeconds = (text: string, rate = "+0%") => {
+export const speechSeconds = (text: string, rate = CONFIG.voice.rate) => {
   const percent = Number.parseFloat(rate) || 0;
   return speakableChars(text) / (CHARS_PER_SECOND * (1 + percent / 100));
 };

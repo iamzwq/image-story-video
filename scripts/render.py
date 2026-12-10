@@ -38,8 +38,6 @@ REMOTION_CLI = be.ROOT / "node_modules" / "@remotion" / "cli" / "remotion-cli.js
 WORK_DIR = be.ROOT / ".cache" / "render"
 STALE_HOURS = 6  # 这么久以前的打包是中途被取消的导出留下的
 CAPTION_FONT_FILE = be.ROOT / "public" / "fonts" / "NotoSansSC-Bold.otf"
-# 封面：Remotion 里的名字后缀 → 文件名后缀
-COVERS = {"cover": "-cover", "cover-3x4": "-cover-3x4", "cover-1x1": "-cover-1x1"}
 CRF = "23"  # 画面静止，CRF 23 看不出和更高画质的差别，文件小很多
 
 
@@ -145,7 +143,7 @@ class Bundle:
         return out
 
     def still(self, name: str, output: Path) -> bool:
-        """渲染一张图，name 是 backdrop（视频背景）或 COVERS 里的封面。"""
+        """渲染一张图，name 是 backdrop（视频背景）或封面的 id（config/defaults.json 的 covers）。"""
         output.parent.mkdir(parents=True, exist_ok=True)
         quality = ["--jpeg-quality=92"] if output.suffix.lower() in (".jpg", ".jpeg") else []
         ok = run_quietly([self.node, str(REMOTION_CLI), "still", str(self.dir), f"ep{self.episode}-{name}",
@@ -153,12 +151,13 @@ class Bundle:
         return ok and output.exists()
 
     def covers(self, stem: Path) -> list[Path]:
-        """三张封面：<stem>-cover.jpg（9:16）、-cover-3x4.jpg、-cover-1x1.jpg。先写临时文件，成功了才替换。"""
+        """封面：<stem>-<id>.jpg，id 和尺寸见 config/defaults.json 的 covers，第一张是 9:16 主封面。先写临时文件，成功了才替换。"""
         if not self.timeline.get("image"):
             print("注意：还没有画面，封面只有标题和纯色背景")
         done = []
-        for name, suffix in COVERS.items():
-            final = stem.with_name(f"{stem.name}{suffix}.jpg")
+        for cover in be.COVERS:
+            name = cover["id"]
+            final = stem.with_name(f"{stem.name}-{name}.jpg")
             tmp = final.with_name(f".{final.stem}.tmp.jpg")
             print(f"正在生成封面 {be.rel(final)}…", flush=True)
             if not self.still(name, tmp):
