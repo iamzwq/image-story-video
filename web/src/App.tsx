@@ -257,17 +257,17 @@ const Home: React.FC<{ list: EpisodeList | null; ready: Ready | null }> = ({ lis
             <a
               key={ep.id}
               href={`#/ep/${ep.id}`}
-              className="group overflow-hidden rounded-base border-2 border-ink bg-white font-normal text-ink no-underline shadow-brutal transition-[translate,box-shadow] duration-100 motion-reduce:transition-none hover:translate-x-[2px] hover:translate-y-[2px] hover:bg-white hover:shadow-brutal-sm"
+              className="group overflow-hidden rounded-base border-2 border-ink bg-white font-normal text-ink no-underline shadow-brutal transition-[translate,box-shadow] duration-100 motion-reduce:transition-none hover:translate-x-0.5 hover:translate-y-0.5 hover:bg-white hover:shadow-brutal-sm"
             >
               {ep.covers[0] ? (
                 <img
                   src={ep.covers[0].url}
                   alt=""
                   loading="lazy"
-                  className="aspect-[3/4] w-full border-b-2 border-ink bg-ink object-cover"
+                  className="aspect-3/4 w-full border-b-2 border-ink bg-ink object-cover"
                 />
               ) : (
-                <div className="grid aspect-[3/4] w-full place-items-center border-b-2 border-ink bg-main font-mono text-4xl font-black">
+                <div className="grid aspect-3/4 w-full place-items-center border-b-2 border-ink bg-main font-mono text-4xl font-black">
                   {ep.id}
                 </div>
               )}

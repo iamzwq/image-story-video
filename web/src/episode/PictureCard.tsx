@@ -31,7 +31,7 @@ export const PictureCard: React.FC<{
         <div className="flex flex-col gap-2.5">
           <button
             type="button"
-            className="aspect-[9/16] w-full cursor-zoom-in overflow-hidden rounded-base border-2 border-ink bg-[repeating-linear-gradient(135deg,var(--color-paper)_0_10px,var(--color-paper-deep)_10px_20px)] text-xs font-semibold text-muted disabled:cursor-default max-sm:w-32"
+            className="aspect-9/16 w-full cursor-zoom-in overflow-hidden rounded-base border-2 border-ink bg-[repeating-linear-gradient(135deg,var(--color-paper)_0_10px,var(--color-paper-deep)_10px_20px)] text-xs font-semibold text-muted disabled:cursor-default max-sm:w-32"
             disabled={!detail.image}
             onClick={() => detail.image && onZoom(detail.image)}
           >

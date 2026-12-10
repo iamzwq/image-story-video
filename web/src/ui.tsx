@@ -72,8 +72,8 @@ export const VoicePicker: React.FC<{
       className={cn(
         "grid items-end gap-2.5",
         compact
-          ? "grid-cols-[minmax(0,1fr)_auto] [&>:first-child]:col-span-full"
-          : "grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto] max-md:[&>:first-child]:col-span-full",
+          ? "grid-cols-[minmax(0,1fr)_auto] *:first:col-span-full"
+          : "grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto] max-md:*:first:col-span-full",
       )}
     >
       <Field label="配音音色" nativeLabel={false}>
