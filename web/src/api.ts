@@ -14,6 +14,10 @@ export type EpisodeSettings = {
   imageStyle?: string;
   visual?: string;
   prompt?: string;
+  /** 画进海报里的短标题；空着就不在图里写字，视频和封面上由程序叠标题 */
+  posterTitle?: string;
+  /** 海报标题的字体样式，例如「苍劲的金色毛笔书法字」 */
+  titleStyle?: string;
   negativePrompt?: string;
   [key: string]: unknown;
 };

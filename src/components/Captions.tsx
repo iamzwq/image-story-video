@@ -4,9 +4,10 @@ import { SANS } from "../fonts";
 import { textWidth } from "../text";
 import type { Caption } from "../types";
 
-// 和 scripts/build_episode.py 里的 CAPTION_SIZE、CAPTION_WIDTH 一致：导出时字幕由 ffmpeg 按同样的数值烧在画面正中
+// 和 scripts/build_episode.py 里的 CAPTION_SIZE、CAPTION_WIDTH、CAPTION_Y 一致：导出时字幕由 ffmpeg 按同样的数值烧进画面
 const CAPTION_SIZE = 56;
 const CAPTION_WIDTH = 0.84;
+const CAPTION_Y = 0.62;
 
 const findActive = (captions: Caption[], t: number) => {
   let lo = 0;
@@ -42,9 +43,11 @@ export const Captions: React.FC<{ captions: Caption[] }> = ({ captions }) => {
     <div
       style={{
         position: "absolute",
-        inset: 0,
+        left: 0,
+        right: 0,
+        top: height * CAPTION_Y,
+        transform: "translateY(-50%)",
         display: "flex",
-        alignItems: "center",
         justifyContent: "center",
       }}
     >

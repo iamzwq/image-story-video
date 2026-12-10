@@ -25,6 +25,8 @@ export type Timeline = {
   audio: string;
   /** 画面图片，public/ 下的相对路径；还没出图时为 null */
   image: string | null;
+  /** 画面图片里已经画着标题（AI 画的海报），视频和封面上就不再叠标题 */
+  titleInImage?: boolean;
   captions: Caption[];
   chapters: Chapter[];
 };

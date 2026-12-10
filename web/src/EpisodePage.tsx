@@ -220,8 +220,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     if (!draft) {
       return;
     }
-    const pictureChanged =
-      detail.hasImage && (draft.prompt !== saved?.prompt || draft.imageStyle !== saved?.imageStyle);
+    const pictureChanged = detail.hasImage && pictureFieldsChanged(draft, saved);
     setSaving(true);
     setNotice(null);
     try {
@@ -233,7 +232,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
         tone: "ok",
         text:
           "已保存，正在更新配音和时间线（声音没改的话几秒就好）。" +
-          (pictureChanged ? "画面描述或画风改了，点「重画」才会用上。" : ""),
+          (pictureChanged ? "画面描述、标题或画风改了，点「重画」才会用上。" : ""),
       });
     } catch (e) {
       setNotice({ tone: "error", text: errorText(e) });
@@ -555,7 +554,11 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
 
 type Update = (fn: (s: EpisodeSettings) => EpisodeSettings) => void;
 
-/** 画面：图片 + 画面说明、画面描述、画风 */
+/** 改了这些就要重画才会用上 */
+const pictureFieldsChanged = (a: EpisodeSettings, b: EpisodeSettings | null) =>
+  (["prompt", "imageStyle", "posterTitle", "titleStyle"] as const).some((k) => (a[k] ?? "") !== (b?.[k] ?? ""));
+
+/** 画面（封面海报）：图片 + 标题、画面说明、画面描述、画风 */
 const PictureCard: React.FC<{
   detail: EpisodeDetail;
   draft: EpisodeSettings;
@@ -566,8 +569,7 @@ const PictureCard: React.FC<{
   onDraw: () => void;
   onZoom: (url: string) => void;
 }> = ({ detail, draft, locked, jobsBlocked, canDraw, onUpdate, onDraw, onZoom }) => {
-  const changed =
-    detail.hasImage && (draft.prompt !== detail.episode?.prompt || draft.imageStyle !== detail.episode?.imageStyle);
+  const changed = detail.hasImage && pictureFieldsChanged(draft, detail.episode);
   return (
     <Card className="flex flex-col gap-4">
       <CardTitle className="mb-0">
@@ -603,6 +605,26 @@ const PictureCard: React.FC<{
           </Button>
         </div>
         <div className="flex min-w-0 flex-col gap-3.5">
+          <div className="grid gap-3.5 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+            <Field label="海报标题" hint="AI 会把它写进画面，最多 8 个字；空着就不写字">
+              <Input
+                value={draft.posterTitle ?? ""}
+                disabled={locked}
+                maxLength={8}
+                placeholder="例如：完璧归赵"
+                onChange={(e) => onUpdate((s) => ({ ...s, posterTitle: e.target.value }))}
+              />
+            </Field>
+            <Field label="标题字体" hint="和画风相配，例如书法、宋体、手写体">
+              <Input
+                value={draft.titleStyle ?? ""}
+                disabled={locked}
+                maxLength={40}
+                placeholder="例如：苍劲的金色毛笔书法字"
+                onChange={(e) => onUpdate((s) => ({ ...s, titleStyle: e.target.value }))}
+              />
+            </Field>
+          </div>
           <Field label="画面说明" hint="只给自己看，不影响出图" hintInline>
             <Input
               value={draft.visual ?? ""}
@@ -611,7 +633,7 @@ const PictureCard: React.FC<{
               onChange={(e) => onUpdate((s) => ({ ...s, visual: e.target.value }))}
             />
           </Field>
-          <Field label="画面描述" hint="画什么：主体、场景、时代细节、光线氛围。不写画风和比例">
+          <Field label="画面描述" hint="画什么：主体、场景、时代细节、光线氛围。不写画风、比例和标题文字">
             <Textarea
               rows={4}
               value={draft.prompt ?? ""}
@@ -620,7 +642,7 @@ const PictureCard: React.FC<{
               onChange={(e) => onUpdate((s) => ({ ...s, prompt: e.target.value }))}
             />
           </Field>
-          <Field label="画风" hint="怎么画：媒介、笔触、色调、光线。会拼在画面描述后面，末尾那段通用要求（不要文字、边框）不要删">
+          <Field label="画风" hint="怎么画：媒介、笔触、色调、光线。海报构图和标题的要求出图时会自动加上">
             <Textarea
               rows={3}
               value={draft.imageStyle ?? ""}
@@ -628,7 +650,11 @@ const PictureCard: React.FC<{
               onChange={(e) => onUpdate((s) => ({ ...s, imageStyle: e.target.value }))}
             />
           </Field>
-          {changed ? <Hint className="font-semibold text-warn-ink">改了画面描述或画风，保存后点「重画」才会用上。</Hint> : null}
+          {changed ? (
+            <Hint className="font-semibold text-warn-ink">改了标题、画面描述或画风，保存后点「重画」才会用上。</Hint>
+          ) : detail.hasImage && (draft.posterTitle ?? "").trim() ? (
+            <Hint>标题是 AI 画进图里的，偶尔会写错字，看一眼大图，不对就点「重画」。</Hint>
+          ) : null}
         </div>
       </div>
     </Card>

@@ -85,15 +85,22 @@ AMBIENCE_LEVELS = (-40.0, -6.0)
 TARGET_LUFS = -16.0  # 人声的响度目标，和常见短视频平台的音量差不多；双声道成片的响度和它一样
 TRUE_PEAK = -3.0  # 给 AAC 编码的峰值过冲留余量，避免成片削波
 FADE_OUT = 1.5  # 讲完以后画面和声音淡出的秒数（不超过结尾停顿，不会盖住人声）
-# 追加在大模型推荐的画风后面的通用要求：图里不要有字、边框和拼贴
-STYLE_SUFFIX = "整幅画面完整连续，不要边框、不要分格、不要拼贴，画面中不要出现任何文字、字母、题款、印章或水印"
+# 追加在大模型推荐的画风后面的通用要求：整张图是一幅完整的海报，不要边框和拼贴（文字的要求按有没有海报标题另加，见 image_prompt）
+STYLE_SUFFIX = "整幅画面完整连续，不要边框、不要分格、不要拼贴"
+# 以前的画风末尾带着「不要任何文字」，现在海报标题要画进图里，出图时把这句去掉
+LEGACY_NO_TEXT = "，画面中不要出现任何文字、字母、题款、印章或水印"
+# 海报构图：主体和标题在上半部，正中偏下留给字幕（CAPTION_Y）
+POSTER_LAYOUT = ("电影海报式的主视觉构图：一个醒目的视觉中心，前景、中景、远景层次分明，光影有戏剧性；"
+                 "主体和标题集中在画面上半部，画面中部偏下到底部是色调统一、相对简洁的延伸背景")
+MAX_POSTER_TITLE = 8  # 画进图里的海报标题最多几个字，太长容易写错
 # 负面提示词：只有支持它的生图接口（如千问生图）会用到，也可以粘贴到网页工具的「不希望出现」一栏
-DEFAULT_NEGATIVE = "文字，字母，水印，印章，签名，标志，边框，低画质，模糊，畸形的手"
+DEFAULT_NEGATIVE = "水印，印章，签名，标志，边框，低画质，模糊，畸形的手，错别字"
 
 CAPTION_MAX = 15  # 每条字幕最多显示的字数
 # 字幕样式（以 1080 宽的竖屏为准）。网页预览的 src/components/Captions.tsx 用同样的数值
 CAPTION_SIZE = 56  # 字号（CSS 像素）；字多时缩小，保证一条字幕始终一行
-CAPTION_WIDTH = 0.84  # 一行字幕最宽占画面宽度的比例；字幕在画面正中
+CAPTION_WIDTH = 0.84  # 一行字幕最宽占画面宽度的比例
+CAPTION_Y = 0.62  # 字幕中心在画面高度的哪里：正中偏下，避开海报上半部的主体和标题
 # libass 的字号是字体的行高（思源黑体约 1.448 倍字身），换算成和 CSS 一样大的字
 ASS_FONT_SCALE = 1.448
 CAPTION_FONT = "Noto Sans SC"  # public/fonts/NotoSansSC-Bold.otf 的字体名
@@ -808,6 +815,8 @@ def new_episode(voice: str | None = None, rate: str | None = None) -> dict:
         "imageStyle": "",
         "visual": "",
         "prompt": "",
+        "posterTitle": "",
+        "titleStyle": "",
         "negativePrompt": DEFAULT_NEGATIVE,
     }
 
@@ -820,9 +829,13 @@ def episode_problem(data) -> str | None:
     """episode.json 的格式问题，没问题返回 None。"""
     if not isinstance(data, dict):
         return "episode.json 的内容应该是一个对象（{...}）"
-    for key in ("voice", "rate", "imageStyle", "visual", "prompt", "negativePrompt"):
+    for key in ("voice", "rate", "imageStyle", "visual", "prompt", "posterTitle", "titleStyle", "negativePrompt"):
         if key in data and not isinstance(data[key], str):
             return f"episode.json 的 {key} 必须是文字"
+    if len(poster_title(data)) > MAX_POSTER_TITLE:
+        return f"posterTitle（画进图里的海报标题）最多 {MAX_POSTER_TITLE} 个字，太长容易写错"
+    if re.search(r"[\"“”「」]", poster_title(data)):
+        return "posterTitle 里不要有引号"
     pauses = data.get("pauses")
     if pauses is not None:
         if not isinstance(pauses, dict):
@@ -863,10 +876,58 @@ def find_image(episode: str) -> str | None:
     return None
 
 
+def poster_title(data: dict) -> str:
+    return "".join(str(data.get("posterTitle") or "").split())
+
+
 def image_prompt(data: dict) -> str:
-    """完整的出图提示词：画面描述 + 统一画风 + 画面比例。"""
-    parts = [str(data.get(k) or "").strip().rstrip("，。,. ") for k in ("prompt", "imageStyle")]
-    return "，".join(p for p in [*parts, ASPECT_HINT] if p)
+    """完整的出图提示词：画面描述 + 海报构图 + 标题文字 + 统一画风 + 画面比例。
+    有海报标题（posterTitle）时把它写进画面，标题放在引号里，生图模型写字更准。"""
+    def clean(s) -> str:
+        return str(s or "").replace(LEGACY_NO_TEXT, "").strip().rstrip("，。,.；; ")
+
+    title = poster_title(data)
+    if title:
+        style = clean(data.get("titleStyle")) or "醒目的艺术字"
+        text = (f"画面上方用{style}写着海报标题“{title}”，字形端正清晰、笔画准确，和画面融为一体；"
+                "除了这几个字，画面中不要出现任何其他文字、字母、印章或水印")
+    else:
+        text = "画面中不要出现任何文字、字母、题款、印章或水印"
+    parts = [clean(data.get("prompt")), POSTER_LAYOUT, text, clean(data.get("imageStyle")), ASPECT_HINT]
+    return "，".join(p for p in parts if p)
+
+
+def negative_prompt(data: dict) -> str:
+    """负面提示词：没有海报标题时加上「文字」，有标题时不能排除文字。"""
+    negative = str(data.get("negativePrompt") or DEFAULT_NEGATIVE)
+    if not poster_title(data) and "文字" not in negative:
+        negative = f"文字，字母，{negative}"
+    return negative
+
+
+def image_meta_path(episode: str) -> Path:
+    """记下画面是按什么画的（主要是有没有把标题画进去）：自己换了图片以后就作废。"""
+    return EPISODES_DIR / episode / "image.json"
+
+
+def write_image_meta(episode: str, image: Path, title: str) -> None:
+    st = image.stat()
+    write_json(image_meta_path(episode), {"file": image.name, "size": st.st_size, "mtime": st.st_mtime_ns,
+                                          "posterTitle": title})
+
+
+def image_title(episode: str, image: str | None) -> str:
+    """画面图片里画着的标题；不是程序画的图（或者后来换过）就当没有，视频和封面上由程序叠标题。"""
+    if not image:
+        return ""
+    meta = read_json(image_meta_path(episode))
+    try:
+        st = (ASSET_DIR / image).stat()
+    except OSError:
+        return ""
+    if meta.get("file") != Path(image).name or meta.get("size") != st.st_size or meta.get("mtime") != st.st_mtime_ns:
+        return ""
+    return str(meta.get("posterTitle") or "")
 
 
 def chapter_label(unit: dict) -> str:
@@ -955,15 +1016,16 @@ def ass_text(captions: list[dict]) -> str:
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
         "MarginL, MarginR, MarginV, Encoding",
-        # 颜色是 &H透明度蓝绿红：字 #F7F0E6、约 92% 不透明；描边黑色、75% 不透明。对齐方式 5 是画面正中
+        # 颜色是 &H透明度蓝绿红：字 #F7F0E6、约 92% 不透明；描边黑色、75% 不透明。位置在每条字幕里用 \an5\pos 定在 CAPTION_Y
         f"Style: Default,{CAPTION_FONT},{base},&H14E6F0F7,&H000000FF,&H40000000,&H00000000,-1,0,0,0,100,100,1,0,1,3,0,5,"
         "40,40,0,1",
         "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
+    pos = rf"\an5\pos({w // 2},{round(h * CAPTION_Y)})"
     for c in captions:
         text = c["text"].replace("\\", "＼").replace("{", "｛").replace("}", "｝").replace("\n", " ")
         size = round(caption_size(c["text"]) * ASS_FONT_SCALE)
-        tags = r"{\fad(150,0)\blur2" + (rf"\fs{size}" if size < base else "") + "}"
+        tags = "{" + pos + r"\fad(150,0)\blur2" + (rf"\fs{size}" if size < base else "") + "}"
         lines.append(f"Dialogue: 0,{ass_time(c['start'])},{ass_time(c['end'])},Default,,0,0,0,,{tags}{text}")
     return "\n".join(lines) + "\n"
 
@@ -1121,7 +1183,7 @@ def build(episode: str, args: argparse.Namespace | None = None, verbose: bool = 
     timeline = {
         "version": 2, "episode": episode, "title": title, "subtitle": subtitle,
         "width": width, "height": height, "fps": FPS, "duration": round(total, 3), "fadeOut": round(fade, 3),
-        "audio": f"episodes/{episode}/{AUDIO_FILE}", "image": image,
+        "audio": f"episodes/{episode}/{AUDIO_FILE}", "image": image, "titleInImage": bool(image_title(episode, image)),
         "captions": captions, "chapters": chapters,
     }
     write_if_changed(ep_dir / "timeline.json", json.dumps(timeline, ensure_ascii=False, indent=2) + "\n")

@@ -57,18 +57,21 @@ PRONOUNCE_PROMPT = """你是播音审校，负责找出语音合成（TTS）容�
 只输出 JSON，不要输出解释，格式：
 {"words":[{"word":"单于","pinyin":"chán yú","say":"蝉于"},{"word":"公元前221年","pinyin":"","say":"公元前二百二十一年"}]}"""
 
-COVER_PROMPT = """你是图文口播视频的美术指导。下面是一期视频的完整文案。整个视频只有一张竖版插画（9:16），配上配音和字幕，从头播到尾。请为这一期设计这张画面。
+COVER_PROMPT = f"""你是图文口播视频的海报设计师。下面是一期视频的完整文案。整个视频只有一张竖版插画（9:16），它就是这期内容的封面海报：开头第一帧、平台封面和播放时的背景都是它，配音和字幕从头播到尾。请像设计电影海报或书籍封面一样设计这张图。
 
 要求：
-1. 先读懂这期内容讲的是什么、发生在什么时代和地方、给谁看、想营造什么情绪，再挑出最能概括整期内容的一个场景或意象来画。视频可能很长，这张图要撑得起整期内容，不要只画其中某个细节。
-2. 画风要烘托内容的题材、时代和情绪基调，不必拘泥于常见的风格，可以自由组合绘画媒介、技法和色彩。
-3. name：画风名称，2–8 个字。
-4. style：画风描述，40–80 字，写清楚绘画媒介和技法、笔触、主色调、质感和光线氛围。只写怎么画，不写画什么。不要写具体画家、动画公司或作品的名字；不要选漫画分格、海报、信息图这类容易画出文字和边框的形式；不要写纸张、画布、装裱、边框。
-5. visual：画面说明，不超过 10 个字。
-6. prompt：中文出图提示词，60–120 字，只描述画面内容：主体、动作、场景、时代细节（服饰、建筑、器物要符合对应的时代）、时间和光线氛围。不要写画风和画面比例（会统一追加）。画面里不能出现文字、字母、标语、牌匾、印章；抽象的概念要转化成具体可见的场景或象征物。
+1. 先读懂这期内容讲的是什么、发生在什么时代和地方、给谁看、想营造什么情绪，再提炼出最能代表整期内容的视觉中心：核心人物、关键器物或象征意象，不要画成平铺直叙的情节插图。
+2. 构图像海报：一个醒目的主体，前景、中景、远景层次分明，光影有戏剧性；主体和标题放在画面上半部，画面中部偏下到底部是色调统一、相对简洁的延伸背景（字幕会显示在那里）。
+3. 画风要烘托内容的题材、时代和情绪基调，可以自由组合绘画媒介、技法和色彩。
+4. name：画风名称，2–8 个字。
+5. style：画风描述，40–80 字，写清楚绘画媒介和技法、笔触、主色调、质感和光线氛围。只写怎么画，不写画什么。不要写具体画家、动画公司或作品的名字；不要写纸张、画布、装裱、边框。
+6. visual：画面说明，不超过 10 个字。
+7. prompt：中文出图提示词，60–120 字，只描述画面内容：主体、动作、场景、时代细节（服饰、建筑、器物要符合对应的时代）、光线氛围和主体在画面中的位置。不要写画风、画面比例和标题文字（会统一追加）。除了海报标题，画面里不能出现其他文字、标语、牌匾、印章；抽象的概念要转化成具体可见的场景或象征物。
+8. title：写在海报上的标题，2–{be.MAX_POSTER_TITLE} 个字，从视频标题里提炼最核心、最有记忆点的说法（例如「夏朝是怎么诞生的？中国第一个王朝的起源」写成「夏朝的诞生」），不要标点和引号。视频标题本来就不长时直接用。
+9. titleStyle：标题字体的样式，10–25 字，写清楚字体和质感，要和画风、题材相配，例如「苍劲的金色毛笔行书」「圆润可爱的手绘字」「厚重的金属质感宋体字」。字要一眼能认出来，不要用篆书、草书、甲骨文这类难认的字体。
 
 只输出 JSON，不要输出解释，格式：
-{"name":"……","style":"……","visual":"……","prompt":"……"}"""
+{{"name":"……","style":"……","visual":"……","prompt":"……","title":"……","titleStyle":"……"}}"""
 
 
 class PlanError(Exception):
@@ -345,29 +348,35 @@ def find_pronunciation(cfg, heading: str, text: str, warnings: list[str]) -> dic
 
 
 def check_cover(obj) -> dict:
-    """返回 {name, imageStyle, visual, prompt}；画风末尾统一加上通用要求（不要文字、边框、拼贴）。"""
+    """返回 {name, imageStyle, visual, prompt, posterTitle, titleStyle}；画风末尾统一加上通用要求。"""
     if not isinstance(obj, dict):
         raise PlanError("输出的不是 JSON 对象")
     name = re.sub(r"\s+", "", str(obj.get("name") or "")).strip("「」『』“”\"'《》")[:12]
     style = " ".join(str(obj.get("style") or "").split()).rstrip("，。,.；; ")
     prompt = " ".join(str(obj.get("prompt") or "").split())
+    title = re.sub(r"[\s\"'“”‘’「」『』《》：:，,。.！!？?、；;—…·]+", "", str(obj.get("title") or ""))
+    title_style = " ".join(str(obj.get("titleStyle") or "").split()).rstrip("，。,.；; ")
     if len(style) < 15:
         raise PlanError("style 没有写，或者太短")
     if len(prompt) < 15:
         raise PlanError("prompt 没有写，或者太短")
+    if not 2 <= len(title) <= be.MAX_POSTER_TITLE:
+        raise PlanError(f"title 要 2–{be.MAX_POSTER_TITLE} 个字（现在是「{title}」）")
     return {"name": name, "imageStyle": f"{style[:200]}，{be.STYLE_SUFFIX}",
-            "visual": str(obj.get("visual") or "").strip()[:16], "prompt": prompt[:400]}
+            "visual": str(obj.get("visual") or "").strip()[:16], "prompt": prompt[:400],
+            "posterTitle": title, "titleStyle": title_style[:40]}
 
 
 def design_cover(cfg, heading: str, text: str) -> dict:
-    """让大模型按文案设计这一集的画面：画风 + 画面说明 + 出图提示词。"""
-    print(f"正在用 {env('LLM_MODEL')} 设计画面…")
+    """让大模型按文案设计这一集的海报：画风 + 画面说明 + 出图提示词 + 海报标题和字体。"""
+    print(f"正在用 {env('LLM_MODEL')} 设计封面海报…")
     try:
         cover = ask_json(cfg, COVER_PROMPT, f"视频标题：{heading}\n\n文案：\n{sample_text(text, 12000)}", check_cover)
     except PlanError as err:
         be.die(f"没能让大模型设计画面（{err}），可以重试一次，或者自己在 episode.json 里填写 imageStyle 和 prompt")
     print(f"  画风：{cover['name'] or '（没有名称）'}——{cover['imageStyle'].removesuffix('，' + be.STYLE_SUFFIX)}")
     print(f"  画面：{cover['visual']}——{cover['prompt']}")
+    print(f"  标题：「{cover['posterTitle']}」，{cover['titleStyle'] or '（没有写字体）'}")
     return cover
 
 
@@ -401,8 +410,13 @@ def prepare(episode: str, md_path: Path, cover_only: bool = False, voice: str | 
     if not cover_only:
         data["pronunciation"] = find_pronunciation(cfg, heading, full_text, warnings)
     cover = design_cover(cfg, heading, full_text)
-    changed = (cover["prompt"], cover["imageStyle"]) != (data.get("prompt"), data.get("imageStyle"))
-    data.update(imageStyle=cover["imageStyle"], visual=cover["visual"], prompt=cover["prompt"])
+    keys = ("prompt", "imageStyle", "posterTitle", "titleStyle")
+    changed = tuple(cover[k] for k in keys) != tuple(data.get(k) for k in keys)
+    data.update(imageStyle=cover["imageStyle"], visual=cover["visual"], prompt=cover["prompt"],
+                posterTitle=cover["posterTitle"], titleStyle=cover["titleStyle"])
+    # 以前默认的负面提示词里有「文字」，会和画进图里的标题打架
+    if data.get("negativePrompt", "").startswith("文字，字母，"):
+        data["negativePrompt"] = be.DEFAULT_NEGATIVE
     ep_dir.mkdir(parents=True, exist_ok=True)
     if path.exists():
         shutil.copyfile(path, ep_dir / "episode.bak.json")

@@ -8,16 +8,29 @@ import type { StoryProps } from "./types";
 // 还没有画面时的底色
 export const FALLBACK_BG = "radial-gradient(ellipse at 50% 40%, #2b3048 0%, #151827 55%, #07080d 100%)";
 
-export const Picture: React.FC<{ src: string | null }> = ({ src }) =>
-  src ? <Img src={assetUrl(src)} style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : null;
+export const Picture: React.FC<{ src: string | null; position?: string }> = ({ src, position = "center" }) =>
+  src ? (
+    <Img src={assetUrl(src)} style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: position }} />
+  ) : null;
 
-// 视频背景：画面铺满，整体压暗一点、四周加暗角，顶部一行不太亮的标题。
+// 视频背景：画面铺满，四周加暗角。画面是 AI 画的海报、里面已经有标题时原样显示，
+// 否则（自己放的图、还没出图）整体压暗一点，顶部叠一行标题。
 // 导出时渲染成一张图，字幕由 ffmpeg 烧在上面（scripts/render.py）；网页预览时叠上 Captions
 export const Backdrop: React.FC<StoryProps> = ({ timeline }) => {
   const { width, height } = useVideoConfig();
   const unit = Math.min(width, height) / 1080;
   if (!timeline) {
     return <AbsoluteFill style={{ background: FALLBACK_BG }} />;
+  }
+  if (timeline.titleInImage && timeline.image) {
+    return (
+      <AbsoluteFill style={{ background: FALLBACK_BG }}>
+        <Picture src={timeline.image} />
+        <AbsoluteFill
+          style={{ background: "radial-gradient(ellipse 90% 75% at 50% 45%, rgba(0,0,0,0) 60%, rgba(0,0,0,0.35) 100%)" }}
+        />
+      </AbsoluteFill>
+    );
   }
   const avail = width - 160 * unit;
   return (

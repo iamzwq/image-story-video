@@ -5,13 +5,21 @@ import { SANS, SERIF } from "./fonts";
 import { fitText } from "./text";
 import type { StoryProps } from "./types";
 
-// 封面：画面铺满，正中一条柔和的深色带，上面是大标题和副标题。
-// 9:16、3:4、1:1 三种比例共用这个模板（见 Root.tsx），标题都在正中，平台裁成别的比例时也完整
+// 封面。画面是 AI 画的海报（里面已经有标题）时直接用这张图：9:16 原样，3:4 和 1:1 从顶部裁，
+// 海报的主体和标题都在上半部，裁完还在。其他情况：画面铺满，正中一条柔和的深色带，上面是大标题和副标题，
+// 三种比例（见 Root.tsx）标题都在正中，平台裁成别的比例时也完整
 export const Cover: React.FC<StoryProps> = ({ timeline }) => {
   const { width, height } = useVideoConfig();
   const unit = Math.min(width, height) / 1080;
   if (!timeline) {
     return <AbsoluteFill style={{ background: FALLBACK_BG }} />;
+  }
+  if (timeline.titleInImage && timeline.image) {
+    return (
+      <AbsoluteFill style={{ background: FALLBACK_BG }}>
+        <Picture src={timeline.image} position="top" />
+      </AbsoluteFill>
+    );
   }
   const avail = width - 140 * unit;
 

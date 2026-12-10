@@ -9,7 +9,8 @@
     npm run image -- 001 --provider ark   指定生图平台
     npm run image -- 001 --dry-run        只显示完整的提示词，不调用接口
 
-画面存为 public/episodes/001/image.jpg（1152×2048 竖图）。提示词是 episode.json 里的 prompt + imageStyle。
+画面存为 public/episodes/001/image.jpg（1152×2048 竖图），按电影海报的主视觉来画：主体和海报标题（posterTitle）在上半部，
+标题由生图模型直接写进画面。提示词是 episode.json 里的 prompt + 海报构图 + 标题 + imageStyle。
 被内容审核拦下时，配置了大模型的话会让它改写提示词再试一次，改写后的提示词写回 episode.json。
 API Key 等配置写在项目根目录的 .env 里（参考 .env.example）。
 """
@@ -261,7 +262,7 @@ def run(args: argparse.Namespace) -> dict:
     if not str(data.get("prompt") or "").strip():
         be.die(f"episode.json 里还没有画面提示词（prompt）：运行 npm run ai -- {args.episode} 让大模型来写，或者自己填写")
     prompt = be.image_prompt(data)
-    negative = str(data.get("negativePrompt") or be.DEFAULT_NEGATIVE)
+    negative = be.negative_prompt(data)
     if args.dry_run:
         print(f"提示词：{prompt}\n负面提示词（只有千问生图会用）：{negative}\n尺寸：{GEN_SIZE[0]}×{GEN_SIZE[1]}（未调用接口）")
         return result
@@ -295,8 +296,12 @@ def run(args: argparse.Namespace) -> dict:
         saved = save_image(image, ep_dir)
     except ApiError as err:
         be.die(str(err))
+    title = be.poster_title(data)
+    be.write_image_meta(args.episode, saved, title)
     result.update(done=True, spent=price or 0.0)
     print(f"已保存 {be.rel(saved)}（{time.time() - started:.0f} 秒）", flush=True)
+    if title:
+        print(f"图里画着标题「{title}」，请看一眼字有没有写错；写错了就重画（npm run image -- {args.episode} --force）")
     if getattr(args, "rebuild", True):
         be.build(args.episode, verbose=False)
         print(f"下一步：npm run dev 预览（刷新浏览器即可看到新画面），满意后 npm run render -- {args.episode}")
