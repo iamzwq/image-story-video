@@ -8,7 +8,7 @@ import time
 import urllib.error
 import urllib.request
 
-from envfile import env
+from .envfile import env
 
 MODERATION_HINTS = ("sensitive", "datainspection", "ipinfringement", "risk", "audit")
 ACCOUNT_HINTS = ("overdue", "arrearage", "notopen", "unpurchased", "unactivated", "freetieronly", "invalidsubscription")

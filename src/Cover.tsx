@@ -1,8 +1,6 @@
 import React from "react";
 import { AbsoluteFill, useVideoConfig } from "remotion";
-import { FALLBACK_BG, Picture } from "./Backdrop";
-import { SANS, SERIF } from "./fonts";
-import { fitText } from "./text";
+import { PosterFrame, TitleLines } from "./Poster";
 import type { StoryProps } from "./types";
 
 // 封面。画面是 AI 画的海报（里面已经有标题）时直接用这张图：9:16 原样，3:4 和 1:1 从顶部裁，
@@ -11,21 +9,8 @@ import type { StoryProps } from "./types";
 export const Cover: React.FC<StoryProps> = ({ timeline }) => {
   const { width, height } = useVideoConfig();
   const unit = Math.min(width, height) / 1080;
-  if (!timeline) {
-    return <AbsoluteFill style={{ background: FALLBACK_BG }} />;
-  }
-  if (timeline.titleInImage && timeline.image) {
-    return (
-      <AbsoluteFill style={{ background: FALLBACK_BG }}>
-        <Picture src={timeline.image} position="top" />
-      </AbsoluteFill>
-    );
-  }
-  const avail = width - 140 * unit;
-
   return (
-    <AbsoluteFill style={{ background: FALLBACK_BG }}>
-      <Picture src={timeline.image} />
+    <PosterFrame timeline={timeline} paintedPosition="top">
       <AbsoluteFill style={{ backgroundColor: "rgba(0,0,0,0.12)" }} />
       <div
         style={{
@@ -42,34 +27,16 @@ export const Cover: React.FC<StoryProps> = ({ timeline }) => {
           textShadow: `0 ${3 * unit}px ${18 * unit}px rgba(0,0,0,0.55)`,
         }}
       >
-        <div
-          style={{
-            fontFamily: SERIF,
-            fontWeight: 700,
-            fontSize: fitText(timeline.title, avail, 124 * unit, 80 * unit),
-            lineHeight: 1.3,
-            letterSpacing: "0.06em",
-            textWrap: "balance",
-          }}
-        >
-          {timeline.title}
-        </div>
-        {timeline.subtitle ? (
-          <div
-            style={{
-              marginTop: 26 * unit,
-              fontFamily: SANS,
-              fontWeight: 700,
-              fontSize: fitText(timeline.subtitle, avail, 50 * unit, 34 * unit),
-              lineHeight: 1.4,
-              color: "rgba(255,248,236,0.82)",
-              textWrap: "balance",
-            }}
-          >
-            {timeline.subtitle}
-          </div>
-        ) : null}
+        <TitleLines
+          title={timeline?.title ?? ""}
+          subtitle={timeline?.subtitle ?? ""}
+          avail={width - 140 * unit}
+          titleSize={{ max: 124 * unit, min: 80 * unit }}
+          titleLineHeight={1.3}
+          subtitleSize={{ max: 50 * unit, min: 34 * unit }}
+          subtitleStyle={{ marginTop: 26 * unit, color: "rgba(255,248,236,0.82)" }}
+        />
       </div>
-    </AbsoluteFill>
+    </PosterFrame>
   );
 };

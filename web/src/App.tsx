@@ -1,11 +1,12 @@
 import { Check, Menu, Play, Plus, Settings, X } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
 import type { EpisodeList, EpisodeSummary, Ready } from "./api";
-import { formatDuration, isActive, request } from "./api";
+import { isActive, request } from "./api";
 import { Alert, Button, buttonClass, Card, Checkbox, Input, Page, PageHeader } from "./components/ui";
 import { EpisodePage } from "./EpisodePage";
 import { navigate, usePageRefresh, useRoute, useStoredState } from "./hooks";
 import { cn } from "./lib/cn";
+import { formatDuration } from "./lib/format";
 import { NewEpisodePage } from "./NewEpisodePage";
 import { SettingsPage } from "./SettingsPage";
 import { SettingsLink, StageBadge } from "./ui";

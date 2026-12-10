@@ -1,7 +1,7 @@
 import { AudioLines, Clapperboard, FileText, FileUp, Save, Sparkles, Zap } from "lucide-react";
 import React, { useRef, useState } from "react";
-import type { EpisodeSummary, Ready, SoundOptions } from "./api";
-import { errorText, formatElapsed, request, speakableChars, speechSeconds } from "./api";
+import type { EpisodeSummary, JobKind, Ready, SoundOptions } from "./api";
+import { errorText, request } from "./api";
 import {
   Alert,
   Button,
@@ -19,9 +19,10 @@ import {
 } from "./components/ui";
 import { DEFAULT_OPTIONS } from "./constants";
 import { navigate, setFlash, useLeaveGuard } from "./hooks";
+import { formatElapsed, speakableChars, speechSeconds } from "./lib/format";
 import { AmbienceFields, SettingsLink, VoicePicker } from "./ui";
 
-type Mode = "prepare" | "make";
+type Mode = Extract<JobKind, "prepare" | "make">;
 
 export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => void }> = ({ ready, onCreated }) => {
   const [title, setTitle] = useState("");
@@ -39,11 +40,12 @@ export const NewEpisodePage: React.FC<{ ready: Ready | null; onCreated: () => vo
   const importFile = async (file: File) => {
     setText((await file.text()).replace(/\r\n?/g, "\n"));
     if (!title.trim()) {
+      // 和后台拆文案文件名的规则一样（core/script_text.py 的 titles_from_filename）：第一个「——」后面都是副标题
       const name = file.name.replace(/\.(md|markdown|txt)$/i, "").replace(/^\d+[.\s_-]*/, "");
-      const [t, s] = name.split("——");
-      setTitle(t.trim());
-      if (s && !subtitle.trim()) {
-        setSubtitle(s.trim());
+      const cut = name.indexOf("——");
+      setTitle((cut < 0 ? name : name.slice(0, cut)).trim());
+      if (cut >= 0 && !subtitle.trim()) {
+        setSubtitle(name.slice(cut + 2).trim());
       }
     }
   };

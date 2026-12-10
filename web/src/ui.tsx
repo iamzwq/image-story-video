@@ -56,14 +56,16 @@ export const VoicePicker: React.FC<{
     a.play().catch(() => undefined);
   };
 
-  const voices = VOICES.map((v) => ({ value: v.id, label: voiceLabel(v) }));
-  if (!VOICES.some((v) => v.id === voice)) {
-    voices.push({ value: voice, label: voice });
-  }
-  const rates = RATES.map((r) => ({ value: r, label: rateLabel(r) }));
-  if (!RATES.includes(rate)) {
-    rates.push({ value: rate, label: rate });
-  }
+  const voices = withCurrent(
+    VOICES.map((v) => ({ value: v.id, label: voiceLabel(v) })),
+    voice,
+    voice,
+  );
+  const rates = withCurrent(
+    RATES.map((r) => ({ value: r, label: rateLabel(r) })),
+    rate,
+    rate,
+  );
 
   return (
     <div
@@ -90,7 +92,7 @@ export const VoicePicker: React.FC<{
 };
 
 /** 选项里没有当前值（手改过 episode.json）时补一个，免得什么都没选中 */
-const withCurrent = (options: { value: string; label: string }[], value: string, label: string) =>
+export const withCurrent = (options: { value: string; label: string }[], value: string, label: string) =>
   options.some((o) => o.value === value) ? options : [...options, { value, label }];
 
 /** 氛围声：种类和音量 */

@@ -19,30 +19,29 @@ import {
   Select,
   Spinner,
 } from "./components/ui";
-import { PROVIDERS } from "./constants";
+import type { ProviderKey } from "../../src/config";
+import { PROVIDER_KEYS, PROVIDERS } from "./constants";
 import { useLeaveGuard } from "./hooks";
 import { cn } from "./lib/cn";
 
-const PLAIN_KEYS = [
-  "LLM_BASE_URL",
-  "LLM_MODEL",
-  "IMAGE_PROVIDER",
-  "DASHSCOPE_IMAGE_MODEL",
-  "DASHSCOPE_BASE_URL",
-  "ARK_IMAGE_MODEL",
-  "ARK_BASE_URL",
-];
-const SECRET_KEYS = ["LLM_API_KEY", "DASHSCOPE_API_KEY", "ARK_API_KEY"];
+const PROVIDER_LIST = PROVIDER_KEYS.map((k) => PROVIDERS[k]);
+const PLAIN_KEYS = ["LLM_BASE_URL", "LLM_MODEL", "IMAGE_PROVIDER", ...PROVIDER_LIST.flatMap((p) => [p.modelVar, p.urlVar])];
+const SECRET_KEYS = ["LLM_API_KEY", ...PROVIDER_LIST.map((p) => p.keyVar)];
+// API Key → 它对应的接口地址：换了地址就要重新填 Key
 const URL_FOR_KEY: Record<string, string> = {
   LLM_API_KEY: "LLM_BASE_URL",
-  DASHSCOPE_API_KEY: "DASHSCOPE_BASE_URL",
-  ARK_API_KEY: "ARK_BASE_URL",
+  ...Object.fromEntries(PROVIDER_LIST.map((p) => [p.keyVar, p.urlVar])),
 };
 
 const trimSlash = (url: string) => url.trim().replace(/\/+$/, "");
 
 type Form = Record<string, string>;
-type ProviderKey = keyof typeof PROVIDERS;
+
+/** .env 里填的模型不在列表里时，显示成「其他模型」加输入框 */
+const isCustomModel = (s: Settings, key: ProviderKey) => {
+  const value = s.values[PROVIDERS[key].modelVar]?.value;
+  return Boolean(value) && !s.models[key].some((m) => m.id === value);
+};
 
 const describeModel = (m: ModelInfo) => (m.price !== null ? `约 ${m.price.toFixed(2)} 元/张` : "单价未知");
 
@@ -63,12 +62,7 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
         ...SECRET_KEYS.map((k) => [k, ""]),
       ]),
     );
-    setCustomModel({
-      ark: Boolean(s.values.ARK_IMAGE_MODEL?.value) && !s.models.ark.some((m) => m.id === s.values.ARK_IMAGE_MODEL?.value),
-      bailian:
-        Boolean(s.values.DASHSCOPE_IMAGE_MODEL?.value) &&
-        !s.models.bailian.some((m) => m.id === s.values.DASHSCOPE_IMAGE_MODEL?.value),
-    });
+    setCustomModel({ ark: isCustomModel(s, "ark"), bailian: isCustomModel(s, "bailian") });
     setCleared({});
   };
 
@@ -179,6 +173,7 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
     const isDefault = form.IMAGE_PROVIDER === key;
     return (
       <div
+        key={key}
         className={cn(
           "flex flex-col gap-3 rounded-base border-2 border-ink p-4 transition-[background-color,box-shadow]",
           isDefault ? "bg-main-soft shadow-brutal" : "bg-white",
@@ -236,7 +231,7 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
         ) : null}
         <Disclosure title="接口地址（一般不用改）" size="sm">
           <Field label="接口地址" hint={override(p.urlVar) ?? "默认是北京地域；用其他地域或专属域名时才需要填"}>
-            <Input value={form[p.urlVar] ?? ""} placeholder={p.defaultUrl} onChange={(e) => set(p.urlVar, e.target.value)} />
+            <Input value={form[p.urlVar] ?? ""} placeholder={p.baseUrl} onChange={(e) => set(p.urlVar, e.target.value)} />
           </Field>
         </Disclosure>
       </div>
@@ -318,8 +313,7 @@ export const SettingsPage: React.FC<{ onSaved: () => void }> = ({ onSaved }) => 
           onChange={(v) => set("IMAGE_PROVIDER", v)}
           className="grid items-start gap-5 lg:grid-cols-2"
         >
-          {providerCard("ark")}
-          {providerCard("bailian")}
+          {PROVIDER_KEYS.map(providerCard)}
         </RadioGroup>
       </Card>
 

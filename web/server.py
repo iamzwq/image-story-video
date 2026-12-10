@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["edge-tts>=7.2", "pypinyin>=0.55"]
+# dependencies = ["edge-tts>=7.2"]
 # ///
 """网页版：在浏览器里新建视频、让 AI 准备读音和画面、出图、预览和导出，设置页填写大模型和生图平台的 API Key。
 
@@ -14,105 +14,31 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
-import bisect
-import contextlib
-import io
-import ipaddress
-import itertools
-import json
 import os
-import queue
-import re
 import shutil
-import signal
-import socket
 import subprocess
 import sys
-import tempfile
 import threading
-import time
-import traceback
-import uuid
 import webbrowser
-from collections.abc import Callable
-from dataclasses import dataclass, field
-from email.utils import formatdate
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-import edge_tts
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts"))
-import build_episode as be  # noqa: E402
-import gen_image as gi  # noqa: E402
-from api_common import ApiError, LLMError, chat, chat_endpoint  # noqa: E402
-from envfile import read_env  # noqa: E402
-
-DIST_DIR = ROOT / "web" / "dist"
-OUT_DIR = be.OUT_DIR
-ENV_FILE = ROOT / ".env"
-ENV_EXAMPLE = ROOT / ".env.example"
-REMOTION_CLI = ROOT / "node_modules" / "@remotion" / "cli" / "remotion-cli.js"
-UV = shutil.which("uv")
-NODE = shutil.which("node")
-
-SETTING_KEYS = (
-    "LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL", "IMAGE_PROVIDER",
-    "DASHSCOPE_API_KEY", "DASHSCOPE_IMAGE_MODEL", "DASHSCOPE_BASE_URL",
-    "ARK_API_KEY", "ARK_IMAGE_MODEL", "ARK_BASE_URL",
+# 网页后台和命令行脚本共用 scripts/core 里的代码；web/backend 和这个文件在同一个文件夹，直接就能导入
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+from backend.actions import NODE, queue_job, start_job  # noqa: E402
+from backend.episodes import (  # noqa: E402
+    check_episode, detail, episode_dir, episode_from_options, episode_summaries, next_episode_id, summary,
+    validate_episode, write_script,
 )
-SECRET_KEYS = {"LLM_API_KEY", "DASHSCOPE_API_KEY", "ARK_API_KEY"}
-# 接口地址和它的 Key：换了地址就要重新填 Key，免得把原来的 Key 发给别的网站
-KEY_FOR_URL = {"LLM_BASE_URL": "LLM_API_KEY", "ARK_BASE_URL": "ARK_API_KEY", "DASHSCOPE_BASE_URL": "DASHSCOPE_API_KEY"}
-LLM_KEYS = ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL")
-# 设置页列出的生图模型（也可以填其他模型名），第一个是 config/defaults.json 里的默认模型，单价取自 gen_image.py
-_DEFAULT_MODELS = {k: v["model"] for k, v in be.CONFIG["imageProviders"].items()}
-MODEL_CHOICES = {
-    "bailian": ("DASHSCOPE_IMAGE_MODEL", list(dict.fromkeys(
-        [_DEFAULT_MODELS["bailian"], "z-image-turbo", "qwen-image-3.0", "qwen-image-3.0-pro", "qwen-image-2.1-turbo"]))),
-    "ark": ("ARK_IMAGE_MODEL", list(dict.fromkeys(
-        [_DEFAULT_MODELS["ark"], "doubao-seedream-5-5-261028", "doubao-seedream-5-0-flash-260915"]))),
-}
-LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
-EP_RE = be.EPISODE_RE
-VOICE_RE = re.compile(r"[a-z]{2,3}-[A-Z]{2}(?:-[A-Za-z]+)?-[A-Za-z]+Neural")
-RATE_RE = re.compile(r"[+-]\d{1,3}%")
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-MAX_LOG_LINES = 4000
-BUSY = "这一集正在运行任务，等任务结束后再试"
-# 标题会写进文案的文件名：把文件名里不能用的符号换成全角
-FILENAME_SAFE = str.maketrans({"\\": "＼", "/": "／", ":": "：", "*": "＊", "?": "？", '"': "＂", "<": "《", ">": "》", "|": "｜"})
-CONTENT_TYPES = {
-    ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
-    ".json": "application/json; charset=utf-8", ".md": "text/markdown; charset=utf-8",
-    ".srt": "application/x-subrip; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg", ".webp": "image/webp", ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4",
-    ".mp4": "video/mp4", ".otf": "font/otf", ".ttf": "font/ttf", ".woff2": "font/woff2", ".ico": "image/x-icon",
-}
-SAMPLE_TEXT = "这是配音试听。一篇文案配上插画和字幕，就能做成一条口播视频。"
-
-
-class HttpError(Exception):
-    def __init__(self, status: int, message: str, code: str = "") -> None:
-        super().__init__(message)
-        self.status, self.message, self.code = status, message, code
-
-
-OUTPUT_LOCK = threading.Lock()
-
-
-def call_quietly(fn: Callable, *args):
-    """在网页进程里调用脚本的函数：不打印它的提示；它出错退出（be.die）时把原因转成 HttpError。"""
-    err = io.StringIO()
-    with OUTPUT_LOCK, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-        try:
-            return fn(*args)
-        except SystemExit:
-            message = err.getvalue().strip().removeprefix("错误：")
-    raise HttpError(400, message or "操作失败")
+from backend.errors import HttpError  # noqa: E402
+from backend.httpd import DIST_DIR, LOCAL_HOSTS, Binary, Handler, Request, Server, route  # noqa: E402
+from backend.jobs import BUSY, UV, jobs  # noqa: E402
+from backend.settings import effective_settings, get_settings, has_ffmpeg, readiness, save_settings, test_llm  # noqa: E402
+from backend.voice_sample import voice_sample  # noqa: E402
+from core.cli import UserError, run_cli  # noqa: E402
+from core.episode_json import DEFAULT_RATE  # noqa: E402
+from core.fsutil import write_json  # noqa: E402
+from core.project import DATA_DIR, EPISODE_FILE, OUT_DIR, REMOTION_CLI, ROOT  # noqa: E402
+from core.script_text import find_script  # noqa: E402
 
 
 def int_option(value, low: int, high: int, name: str) -> int:
@@ -123,743 +49,6 @@ def int_option(value, low: int, high: int, name: str) -> int:
     if not low <= number <= high:
         raise HttpError(400, f"{name}要在 {low} 到 {high} 之间")
     return number
-
-
-# ---------------------------------------------------------------- 设置（.env）
-
-
-def effective_settings() -> dict[str, str]:
-    """脚本实际会用的配置：系统环境变量里有值的优先，其次是 .env（和 envfile.load_env 的规则一样）。"""
-    saved = read_env(ROOT)
-    return {key: (os.environ.get(key) or "").strip() or saved.get(key, "") for key in SETTING_KEYS}
-
-
-def choose_provider(settings: dict[str, str], name: str = "") -> gi.Provider:
-    """按设置选出生图平台，选不出来时说明原因。"""
-    found = gi.configured_providers(lambda key, default="": settings.get(key) or default)
-    if not found:
-        raise HttpError(400, "还没有填写生图平台的 API Key，请先到「设置」里填写", "settings")
-    name = (name or settings.get("IMAGE_PROVIDER", "")).strip().lower()
-    if name:
-        key = gi.ALIASES.get(name)
-        if key is None:
-            raise HttpError(400, f"不认识的生图平台 {name}，请到「设置」里重新选择", "settings")
-        if key not in found:
-            raise HttpError(400, f"默认生图平台是{gi.LABELS[key]}，但还没有填写它的 API Key，请到「设置」里填写或换一个平台",
-                            "settings")
-        return found[key]
-    if len(found) == 1:
-        return next(iter(found.values()))
-    raise HttpError(400, "两个生图平台都填了 API Key，请到「设置」里选择默认用哪个", "settings")
-
-
-def has_ffmpeg() -> bool:
-    return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
-
-
-def readiness(settings: dict[str, str]) -> dict:
-    image, image_price, image_error = None, None, ""
-    try:
-        provider = choose_provider(settings)
-        image, image_price = provider.label, gi.estimate(provider.model)
-    except HttpError as err:
-        image_error = err.message
-    return {"llm": all(settings.get(k) for k in LLM_KEYS), "image": image, "imagePrice": image_price,
-            "imageError": image_error, "ffmpeg": has_ffmpeg()}
-
-
-def model_info(model: str) -> dict:
-    return {"id": model, "price": gi.estimate(model)}
-
-
-def get_settings() -> dict:
-    """设置页显示的内容。API Key 只返回末尾几位，不把完整的 Key 发给浏览器。"""
-    saved = read_env(ROOT)
-    settings = effective_settings()
-    values = {}
-    for key in SETTING_KEYS:
-        value = saved.get(key, "")
-        item: dict = {"set": bool(value), "override": bool((os.environ.get(key) or "").strip())}
-        if key in SECRET_KEYS:
-            item["hint"] = (f"…{value[-4:]}" if len(value) > 8 else "已填写") if value else ""
-        else:
-            item["value"] = value
-        values[key] = item
-    models = {}
-    for provider, (var, choices) in MODEL_CHOICES.items():
-        current = [settings[var]] if settings.get(var) else []
-        models[provider] = [model_info(m) for m in dict.fromkeys([*choices, *current])]
-    # 数据目录在启动时就定下了；.env 里的 DATA_DIR 改了以后要重启才生效
-    configured = be.data_dir()
-    data_dir = {"path": str(be.DATA_DIR), "custom": be.DATA_DIR != ROOT,
-                "pending": str(configured) if configured != be.DATA_DIR else None}
-    return {"values": values, "models": models, "ready": readiness(settings), "dataDir": data_dir}
-
-
-def env_line(key: str, value: str) -> str:
-    if value and (" #" in value or value[0] in "'\"" or value[-1] in "'\""):
-        value = f"'{value}'" if '"' in value else f'"{value}"'
-    return f"{key}={value}"
-
-
-def save_settings(values) -> None:
-    """把设置写进 .env：改动原有的行，保留其他内容和注释；还没有 .env 时以 .env.example 为模板。"""
-    if not isinstance(values, dict):
-        raise HttpError(400, "设置的格式不对")
-    updates: dict[str, str] = {}
-    for key, value in values.items():
-        if key not in SETTING_KEYS or not isinstance(value, str):
-            raise HttpError(400, f"不认识的设置项：{key}")
-        value = value.strip()
-        if "\n" in value or "\r" in value:
-            raise HttpError(400, f"{key} 里不能有换行")
-        if key.endswith("_BASE_URL") and value and not re.match(r"https?://", value):
-            raise HttpError(400, "接口地址要以 http:// 或 https:// 开头")
-        if key == "IMAGE_PROVIDER" and value not in ("", "bailian", "ark"):
-            raise HttpError(400, "默认生图平台只能是 bailian 或 ark")
-        updates[key] = value
-    saved = read_env(ENV_FILE.parent)
-    for url_key, key_key in KEY_FOR_URL.items():
-        if (url_key in updates and updates[url_key].rstrip("/") != saved.get(url_key, "").rstrip("/")
-                and saved.get(key_key) and key_key not in updates):
-            raise HttpError(400, f"换了接口地址（{url_key}），请重新填写对应的 API Key（{key_key}），原来的 Key 不会发给新地址")
-    source = ENV_FILE if ENV_FILE.exists() else ENV_EXAMPLE
-    raw = source.read_bytes() if source.exists() else b""
-    newline = "\r\n" if b"\r\n" in raw else "\n"  # 保留原来的换行符（read_text 会把 \r\n 统一成 \n）
-    lines = raw.decode("utf-8-sig").splitlines()
-    for key, value in updates.items():
-        active = [i for i, s in enumerate(lines) if re.match(rf"\s*(?:export\s+)?{key}\s*=", s)]
-        if active:
-            lines[active[0]] = env_line(key, value)
-            for i in reversed(active[1:]):  # 同一项写了好几次时只留一处，免得改了不生效
-                del lines[i]
-        elif value:
-            commented = next((i for i, s in enumerate(lines) if re.match(rf"\s*#\s*{key}\s*=", s)), None)
-            if commented is None:
-                lines.append(env_line(key, value))
-            else:
-                lines[commented] = env_line(key, value)
-    tmp = ENV_FILE.with_name(".env.tmp")
-    tmp.write_text(newline.join(lines) + newline, encoding="utf-8", newline="")
-    tmp.replace(ENV_FILE)
-
-
-def test_llm(body: dict) -> dict:
-    """用表单里填的（还没保存的）大模型配置发一句话试试。"""
-    saved = effective_settings()
-    base = str(body.get("LLM_BASE_URL") or "").strip()
-    key = str(body.get("LLM_API_KEY") or "").strip()
-    model = str(body.get("LLM_MODEL") or "").strip()
-    if not key and base.rstrip("/") == saved["LLM_BASE_URL"].rstrip("/"):
-        key = saved["LLM_API_KEY"]  # 没改 Key 就用已保存的；换了接口地址则要重新填，免得把 Key 发给别的网站
-    if not base or not model:
-        raise HttpError(400, "接口地址和模型都要填写")
-    if not re.match(r"https?://", base):
-        raise HttpError(400, "接口地址要以 http:// 或 https:// 开头")
-    if not key:
-        raise HttpError(400, "请填写 API Key")
-    started = time.time()
-    try:
-        reply = chat((chat_endpoint(base), key, model),
-                     [{"role": "user", "content": "这是连接测试，请只回复「收到」两个字。"}], timeout=30)
-    except (ApiError, LLMError) as err:
-        # 代理、网关出错时返回的是网页，只留下里面的文字
-        return {"ok": False, "error": " ".join(re.sub(r"<[^>]*>", " ", str(err)).split())[:300]}
-    return {"ok": True, "reply": reply[:60], "seconds": round(time.time() - started, 1)}
-
-
-_voice_samples: dict[tuple[str, str], bytes] = {}
-
-
-def voice_sample(voice: str, rate: str) -> bytes:
-    if not VOICE_RE.fullmatch(voice) or not RATE_RE.fullmatch(rate):
-        raise HttpError(400, "音色或语速的格式不对")
-    if (voice, rate) not in _voice_samples:
-        async def synth() -> bytes:
-            audio = bytearray()
-            async for chunk in edge_tts.Communicate(SAMPLE_TEXT, voice, rate=rate).stream():
-                if chunk["type"] == "audio":
-                    audio.extend(chunk["data"])
-            return bytes(audio)
-
-        try:
-            data = asyncio.run(synth())
-        except Exception as err:  # edge-tts 的网络错误类型很多
-            raise HttpError(502, f"试听生成失败（配音服务需要联网）：{err}") from None
-        if not data:
-            raise HttpError(502, "试听生成失败：没有收到音频")
-        _voice_samples[(voice, rate)] = data
-    return _voice_samples[(voice, rate)]
-
-
-# ---------------------------------------------------------------- 各集的状态
-
-
-def episode_dir(ep: str) -> Path:
-    return be.EPISODES_DIR / ep
-
-
-def file_stats(folder: Path) -> dict[str, tuple[int, int]]:
-    """文件夹里每个文件的 (修改时间, 大小)。Windows 上列文件夹时顺带就读到了，不用逐个文件去查。"""
-    stats: dict[str, tuple[int, int]] = {}
-    try:
-        with os.scandir(folder) as entries:
-            for entry in entries:
-                try:
-                    if entry.is_file():
-                        st = entry.stat()
-                        stats[entry.name] = (st.st_mtime_ns, st.st_size)
-                except OSError:  # 列出来以后被删掉了
-                    continue
-    except OSError:  # 文件夹不存在
-        pass
-    return stats
-
-
-class Scripts:
-    """texts/（和旧位置项目根目录）里的文案。列一次文件夹就能查所有集，不用每一集都扫一遍。"""
-
-    def __init__(self) -> None:
-        self.folders: list[tuple[Path, list[tuple[str, str]]]] = []
-        for folder in (be.SCRIPTS_DIR, ROOT):
-            names = [(os.path.normcase(name), name) for name in file_stats(folder)]
-            self.folders.append((folder, sorted(n for n in names if n[0].endswith(".md"))))
-
-    def ids(self) -> set[str]:
-        """以数字开头的文案的集数。"""
-        return {m.group(0) for _, names in self.folders for _, name in names if (m := re.match(r"\d+", name))}
-
-    def find(self, ep: str) -> Path | None:
-        """和 be.find_script 一样：先找 texts/，按边界规则匹配集数，避免 01 误命中 010.xxx.md。"""
-        key = os.path.normcase(ep)
-        for folder, names in self.folders:
-            i = bisect.bisect_left(names, (key,))
-            while i < len(names) and names[i][0].startswith(key):
-                if be.script_matches(names[i][1], ep):
-                    return folder / names[i][1]
-                i += 1
-        return None
-
-
-def episode_ids() -> list[str]:
-    """texts/（和旧位置项目根目录）里以数字开头的文案，加上已经有 episode.json 的集。"""
-    ids = Scripts().ids()
-    if be.EPISODES_DIR.is_dir():
-        for d in be.EPISODES_DIR.iterdir():
-            if EP_RE.fullmatch(d.name) and (d / be.EPISODE_FILE).is_file():
-                ids.add(d.name)
-    return sorted(ids)
-
-
-def next_episode_id() -> str:
-    def taken(ep: str) -> bool:
-        return (episode_dir(ep).exists() or (OUT_DIR / f"{ep}.mp4").exists()
-                or any(next(folder.glob(f"{ep}*.md"), None) for folder in (be.SCRIPTS_DIR, ROOT)))
-
-    n = max((int(ep) for ep in episode_ids() if ep.isdigit()), default=0) + 1
-    while taken(f"{n:03d}"):
-        n += 1
-    return f"{n:03d}"
-
-
-def check_episode(ep: str) -> None:
-    if not EP_RE.fullmatch(ep) or not ((episode_dir(ep) / be.EPISODE_FILE).is_file() or ep in Scripts().ids()):
-        raise HttpError(404, f"找不到第 {ep} 集")
-
-
-def load_episode(ep: str) -> tuple[dict | None, str]:
-    """这一集的 episode.json：(内容, 出错原因)，没有这个文件时两个都是空的。"""
-    path = episode_dir(ep) / be.EPISODE_FILE
-    if not path.exists():
-        return None, ""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as err:
-        return None, f"{be.rel(path)} 格式有误：{err}"
-    if not isinstance(data, dict):
-        return None, f"{be.rel(path)} 的内容应该是一个对象"
-    return data, ""
-
-
-def public_url(rel: str) -> str:
-    """public/ 里的文件的网址，带上修改时间作版本号：文件改了网址就变，浏览器不会用旧的缓存。"""
-    try:
-        version = (be.ASSET_DIR / rel).stat().st_mtime_ns
-    except OSError:
-        version = 0
-    return f"/{quote(rel)}?v={version}"
-
-
-def out_file(name: str, outs: dict[str, tuple[int, int]]) -> dict | None:
-    if name not in outs:
-        return None
-    mtime_ns, size = outs[name]
-    return {"name": name, "url": f"/out/{quote(name)}?v={mtime_ns}", "size": size, "mtime": mtime_ns / 1e9}
-
-
-def image_names(files: dict[str, tuple[int, int]]) -> list[str]:
-    names = {f"{be.IMAGE_STEM}{ext}" for ext in be.IMAGE_EXTS}
-    return [n for n in files if n.lower() in names]
-
-
-COVER_SUFFIXES = tuple(f"-{c['id']}" for c in be.COVERS)
-
-
-def out_names(ep: str) -> list[str]:
-    """out/ 里属于这一集的文件：视频、纯音频和三张封面。"""
-    return [f"{ep}.mp4", f"{ep}.m4a", *(f"{ep}{s}.jpg" for s in COVER_SUFFIXES)]
-
-
-def read_summary(ep: str, script: Path | None, files: dict, outs: dict) -> dict:
-    ep_dir = episode_dir(ep)
-    title, subtitle = be.titles_from_filename(script) if script else (f"第 {ep} 集", "")
-    data, error = load_episode(ep)
-    prepared = bool(data and str(data.get("prompt") or "").strip())
-    has_image = bool(image_names(files))
-    duration = None
-    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-        timeline = json.loads((ep_dir / "timeline.json").read_text(encoding="utf-8"))
-        if timeline.get("version") == 2:
-            duration = float(timeline["duration"])
-    video = out_file(f"{ep}.mp4", outs)
-    if video:
-        # 成片之后又改过配音、字幕、标题或画面，就不是最新的了（这几个文件内容没变时不会重写）
-        changed = [files[n][0] for n in ("timeline.json", be.AUDIO_FILE, *image_names(files)) if n in files]
-        video["stale"] = max(changed, default=0) > outs[video["name"]][0]
-    if not data or not (prepared or has_image):
-        stage = "script"
-    elif not has_image:
-        stage = "image"
-    elif not video or video["stale"]:
-        stage = "ready"
-    else:
-        stage = "done"
-    return {
-        "id": ep, "title": title, "subtitle": subtitle, "stage": stage, "hasScript": bool(script),
-        "hasEpisode": bool(data), "episodeError": error, "prepared": prepared, "hasImage": has_image,
-        "duration": duration, "video": video, "audio": out_file(f"{ep}.m4a", outs),
-        "covers": [c for c in (out_file(f"{ep}{s}.jpg", outs) for s in COVER_SUFFIXES) if c],
-    }
-
-
-# 各集的状态，按相关文件的修改时间和大小缓存：文件没变就不用重新读 episode.json、时间线，几百集也能很快列出来
-SUMMARY_LOCK = threading.Lock()
-summary_cache: dict[str, tuple[tuple, dict]] = {}
-
-
-def summary(ep: str, scripts: Scripts | None = None, outs: dict | None = None, files: dict | None = None) -> dict:
-    """一集的标题、进度和成片情况。列出所有集时由调用的地方传入已经列好的文件夹内容。"""
-    scripts = scripts or Scripts()
-    outs = file_stats(OUT_DIR) if outs is None else outs
-    files = file_stats(episode_dir(ep)) if files is None else files
-    script = scripts.find(ep)
-    key = (script, tuple(sorted(files.items())), tuple(outs.get(n) for n in out_names(ep)))
-    with SUMMARY_LOCK:
-        cached = summary_cache.get(ep)
-    if cached and cached[0] == key:
-        data = cached[1]
-    else:
-        data = read_summary(ep, script, files, outs)
-        with SUMMARY_LOCK:
-            summary_cache[ep] = (key, data)
-    job = jobs.latest(ep)
-    return {**data, "job": jobs.public(job) if job else None}
-
-
-def episode_summaries() -> list[dict]:
-    """所有集的状态。texts/、out/ 和各集文件夹都只列一遍。"""
-    scripts = Scripts()
-    outs = file_stats(OUT_DIR)
-    ids = scripts.ids()
-    listed: dict[str, dict] = {}
-    try:
-        with os.scandir(be.EPISODES_DIR) as entries:
-            for d in entries:
-                if EP_RE.fullmatch(d.name) and d.is_dir():
-                    listed[d.name] = file_stats(Path(d.path))
-                    if be.EPISODE_FILE in listed[d.name]:
-                        ids.add(d.name)
-    except OSError:  # 还没有任何一集
-        pass
-    with SUMMARY_LOCK:
-        for ep in set(summary_cache) - ids:
-            del summary_cache[ep]
-    return [summary(ep, scripts, outs, listed.get(ep, {})) for ep in sorted(ids)]
-
-
-def detail(ep: str) -> dict:
-    check_episode(ep)
-    data = summary(ep)
-    script = be.find_script(ep, None)
-    data["script"] = ({"name": script.name, "text": script.read_text(encoding="utf-8-sig")}
-                      if script and script.is_file() else None)
-    episode, _ = load_episode(ep)
-    data["episode"] = episode
-    image = be.find_image(ep)
-    data["image"] = public_url(image) if image else None
-    timeline, version = None, None
-    tl_path = episode_dir(ep) / "timeline.json"
-    with contextlib.suppress(OSError, ValueError):
-        timeline = json.loads(tl_path.read_text(encoding="utf-8"))
-        version = str(tl_path.stat().st_mtime_ns)
-    if isinstance(timeline, dict) and timeline.get("version") == 2:
-        for key in ("audio", "image"):
-            if timeline.get(key):
-                timeline[key] = public_url(timeline[key])
-    else:
-        timeline = None
-    data.update(timeline=timeline, timelineVersion=version)
-    return data
-
-
-def clean_title(value, name: str, required: bool) -> str:
-    raw = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or ""))
-    text = " ".join(raw.split()).translate(FILENAME_SAFE).replace("——", "—").strip(" .")
-    if required and not text:
-        raise HttpError(400, f"请填写{name}")
-    if len(text) > 60:
-        raise HttpError(400, f"{name}太长了（最多 60 个字）")
-    return text
-
-
-def write_script(ep: str, body: dict, old: Path | None) -> None:
-    """文案存为 texts/<集数>.标题——副标题.md，和手动放文案的规则一样。"""
-    title = clean_title(body.get("title"), "标题", True)
-    subtitle = clean_title(body.get("subtitle"), "副标题", False)
-    # 统一成 \n：write_text 在 Windows 上会把 \n 写成 \r\n，原样写入 \r\n 会变成 \r\r\n，读出来行距翻倍
-    text = str(body.get("text") or "").replace("\r\n", "\n").replace("\r", "\n")
-    if not text.strip():
-        raise HttpError(400, "请填写文案")
-    if len(text) > 200_000:
-        raise HttpError(400, "文案太长了")
-    with tempfile.TemporaryDirectory() as tmp:
-        probe = Path(tmp) / "script.md"
-        probe.write_text(text, encoding="utf-8")
-        if not any(u["kind"] == "line" for u in be.parse_script(probe)):
-            raise HttpError(400, "文案里没有读到正文（标题、分隔线、网址这些不会读出来），请检查一下")
-    be.SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-    path = be.SCRIPTS_DIR / f"{ep}.{title}{'——' + subtitle if subtitle else ''}.md"
-    path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
-    if old and old.exists() and not old.samefile(path):
-        old.unlink()
-
-
-def validate_episode(data) -> None:
-    """网页上保存的 episode.json：格式检查和命令行一样，另外检查音色、语速的写法。"""
-    problem = be.episode_problem(data)
-    if problem:
-        raise HttpError(400, problem)
-    if not VOICE_RE.fullmatch(data.get("voice", be.DEFAULT_VOICE)):
-        raise HttpError(400, "音色的格式不对")
-    if not RATE_RE.fullmatch(data.get("rate", be.DEFAULT_RATE)):
-        raise HttpError(400, "语速的格式不对，例如 -10%")
-
-
-def new_episode(opts) -> dict:
-    """新建视频时选的音色、语速和氛围声 → episode.json 的初始内容。"""
-    if not isinstance(opts, dict):
-        raise HttpError(400, "选项的格式不对")
-    data = be.new_episode(str(opts.get("voice") or be.DEFAULT_VOICE), str(opts.get("rate") or be.DEFAULT_RATE))
-    if "ambience" in opts:
-        data["ambience"] = opts["ambience"]
-    validate_episode(data)
-    return data
-
-
-# ---------------------------------------------------------------- 后台任务
-
-
-@dataclass
-class Job:
-    id: str
-    seq: int
-    episode: str
-    kind: str
-    title: str
-    steps: list[tuple[str, list[str]]]  # [(显示的命令, 实际运行的参数)]
-    status: str = "queued"  # queued running done failed cancelled
-    created: float = field(default_factory=time.time)
-    started: float | None = None
-    finished: float | None = None
-    lines: list[str] = field(default_factory=list)
-    dropped: int = 0  # 日志太长时从开头丢掉的行数
-    error: str = ""
-    proc: subprocess.Popen | None = None
-    cancelled: bool = False
-
-
-def child_env() -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
-    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", NO_COLOR="1", FORCE_COLOR="0")
-    # 脚本和网页用同一个数据目录：运行中改了 .env 里的 DATA_DIR，也要等网页重启后一起换
-    env["DATA_DIR"] = str(be.DATA_DIR)
-    return env
-
-
-def kill_tree(proc: subprocess.Popen) -> None:
-    """结束任务的进程和它启动的子进程（uv → python、node → 浏览器）。"""
-    if proc.poll() is not None:
-        return
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
-    else:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGTERM)
-
-
-def error_summary(lines: list[str]) -> str:
-    """从日志里找出失败原因：脚本报错时打印的「错误：」那一段，没有就找最后一行提到失败的。"""
-    for i in range(len(lines) - 1, -1, -1):
-        if lines[i].startswith("错误："):
-            block = [lines[i].removeprefix("错误：")]
-            for extra in lines[i + 1:]:
-                if not extra.startswith((" ", "\t")) or not extra.strip():
-                    break
-                block.append(extra.strip())
-            return "\n".join(block)
-    useful = [s.strip() for s in lines if s.strip() and not s.startswith(("$ ", "（退出码"))]
-    for line in reversed(useful):
-        if "失败" in line or "Error" in line:
-            return line
-    return useful[-1] if useful else "任务没有成功"
-
-
-class JobQueue:
-    """后台任务一次只运行一个（各个脚本会改同一批文件），其余排队。"""
-
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.jobs: dict[str, Job] = {}
-        self.pending: queue.Queue[Job] = queue.Queue()
-        self.counter = itertools.count()
-        self.env = child_env()
-        threading.Thread(target=self._worker, name="jobs", daemon=True).start()
-
-    def _active(self, episode: str) -> Job | None:
-        return next((j for j in self.jobs.values() if j.episode == episode and j.status in ("queued", "running")), None)
-
-    def active(self, episode: str) -> Job | None:
-        with self.lock:
-            return self._active(episode)
-
-    def latest(self, episode: str) -> Job | None:
-        with self.lock:
-            return max((j for j in self.jobs.values() if j.episode == episode), key=lambda j: j.seq, default=None)
-
-    def get(self, job_id: str) -> Job:
-        with self.lock:
-            job = self.jobs.get(job_id)
-        if job is None:
-            raise HttpError(404, "找不到这个任务（网页重启后，之前的任务记录不会保留）")
-        return job
-
-    def submit(self, episode: str, kind: str, title: str, steps: list[tuple[str, list[str]]]) -> Job:
-        with self.lock:
-            if self._active(episode):
-                raise HttpError(409, BUSY)
-            job = Job(uuid.uuid4().hex[:12], next(self.counter), episode, kind, title, steps)
-            self.jobs[job.id] = job
-            finished = [j for j in self.jobs.values() if j.status not in ("queued", "running")]
-            for old in finished[:-50]:
-                del self.jobs[old.id]
-        self.pending.put(job)
-        return job
-
-    def public(self, job: Job, offset: int | None = None) -> dict:
-        with self.lock:
-            ahead = 0
-            if job.status == "queued":
-                ahead = sum(1 for j in self.jobs.values()
-                            if j.status == "running" or (j.status == "queued" and j.seq < job.seq))
-            data = {"id": job.id, "episode": job.episode, "kind": job.kind, "title": job.title, "status": job.status,
-                    "created": job.created, "started": job.started, "finished": job.finished, "error": job.error,
-                    "ahead": ahead, "lineCount": job.dropped + len(job.lines)}
-            if offset is not None:
-                data["lines"] = job.lines[max(0, offset - job.dropped):]
-                data["offset"] = job.dropped + len(job.lines)
-                data["truncated"] = offset < job.dropped
-        return data
-
-    def cancel(self, job_id: str) -> Job:
-        job = self.get(job_id)
-        with self.lock:
-            if job.status not in ("queued", "running"):
-                return job
-            job.cancelled = True
-            if job.status == "queued":
-                job.status, job.finished = "cancelled", time.time()
-            proc = job.proc
-        if proc:
-            kill_tree(proc)
-        self._log(job, "已取消")
-        return job
-
-    def shutdown(self) -> None:
-        with self.lock:
-            procs = [j.proc for j in self.jobs.values() if j.proc]
-        for proc in procs:
-            kill_tree(proc)
-
-    def _log(self, job: Job, text: str) -> None:
-        text = ANSI_RE.sub("", text).rstrip()
-        with self.lock:
-            job.lines.append(text)
-            if len(job.lines) > MAX_LOG_LINES:
-                cut = len(job.lines) - MAX_LOG_LINES
-                del job.lines[:cut]
-                job.dropped += cut
-
-    def _worker(self) -> None:
-        while True:
-            job = self.pending.get()
-            with self.lock:
-                if job.status != "queued":  # 排队时被取消了
-                    continue
-                job.status, job.started = "running", time.time()
-            try:
-                ok = self._run(job)
-            except Exception as err:  # 任务线程不能因为意外错误退出，否则后面的任务都不会运行
-                self._log(job, f"错误：{type(err).__name__}: {err}")
-                ok = False
-            with self.lock:
-                job.finished = time.time()
-                job.proc = None
-                if job.cancelled:
-                    job.status = "cancelled"
-                elif ok:
-                    job.status = "done"
-                else:
-                    job.status = "failed"
-                    job.error = error_summary(job.lines)
-
-    def _run(self, job: Job) -> bool:
-        for display, argv in job.steps:
-            if job.cancelled:
-                return False
-            self._log(job, f"$ {display}")
-            try:
-                proc = subprocess.Popen(
-                    argv, cwd=ROOT, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-                    **({} if os.name == "nt" else {"start_new_session": True}),
-                )
-            except OSError as err:
-                self._log(job, f"错误：没能启动 {Path(argv[0]).name}：{err}")
-                return False
-            with self.lock:
-                job.proc = proc
-            if job.cancelled:
-                kill_tree(proc)
-            assert proc.stdout is not None
-            stdout = proc.stdout
-
-            def drain() -> None:
-                with contextlib.suppress(OSError, ValueError):
-                    for line in stdout:  # 进度条用 \r 刷新的行也会按行读出来
-                        self._log(job, line)
-
-            # 独立线程读输出：主进程退出后即便孙进程残留占着管道，也最多等 3 秒就释放，避免永久卡死整个任务队列
-            reader = threading.Thread(target=drain, daemon=True)
-            reader.start()
-            code = proc.wait()
-            reader.join(timeout=3.0)
-            if reader.is_alive():
-                kill_tree(proc)
-            with contextlib.suppress(OSError):
-                stdout.close()
-            if code != 0:
-                if not job.cancelled:
-                    self._log(job, f"（退出码 {code}）")
-                return False
-        return True
-
-
-jobs = JobQueue()
-
-
-def py(script: str, *args: str) -> tuple[str, list[str]]:
-    return f"uv run scripts/{script} {' '.join(args)}".rstrip(), [UV or "uv", "run", f"scripts/{script}", *args]
-
-
-def start_job(ep: str, body: dict) -> dict:
-    check_episode(ep)
-    kind = str(body.get("kind") or "")
-    settings = effective_settings()
-    data, error = load_episode(ep)
-    if error and kind != "prepare":  # episode.json 坏了时，只能让 AI 重新准备
-        raise HttpError(400, error)
-    has_script = be.find_script(ep, None) is not None
-    has_image = be.find_image(ep) is not None
-    prepared = bool(data and str(data.get("prompt") or "").strip())
-
-    def need_llm() -> None:
-        if not all(settings.get(k) for k in LLM_KEYS):
-            raise HttpError(400, "还没有填写大模型设置，请先到「设置」里填写", "settings")
-
-    def need_script() -> None:
-        if not has_script:
-            raise HttpError(400, "还没有文案")
-
-    if kind == "prepare":
-        need_script()
-        need_llm()
-        steps, title = [py("prepare.py", ep, "--force")], "AI 准备：读音和画面"
-    elif kind == "design":
-        need_script()
-        need_llm()
-        steps, title = [py("prepare.py", ep, "--cover")], "AI 重新设计画面"
-    elif kind == "voice":
-        need_script()
-        steps, title = [py("build_episode.py", ep)], "更新配音和时间线"
-    elif kind == "image":
-        if not prepared:
-            raise HttpError(400, "还没有画面提示词，先让 AI 准备，或者自己填写")
-        args = ["--provider", choose_provider(settings).key, *(["--force"] if has_image else [])]
-        steps, title = [py("gen_image.py", ep, *args)], "重画画面" if has_image else "出图"
-    elif kind in ("render", "make"):
-        if not NODE or not REMOTION_CLI.exists():
-            raise HttpError(400, "没有找到 Node.js 或项目依赖，请先在项目文件夹里运行 npm install")
-        need_script()
-        OUT_DIR.mkdir(parents=True, exist_ok=True)
-        if kind == "render":
-            if not has_image:
-                raise HttpError(400, "还没有画面，先出图再导出")
-            steps, title = [py("render.py", ep)], "导出视频、音频和封面"
-        else:
-            args = []
-            if not has_image:
-                if not prepared:
-                    need_llm()
-                args += ["--provider", choose_provider(settings).key]
-            steps, title = [py("make_video.py", ep, *args)], "一键生成视频"
-    else:
-        raise HttpError(400, f"不认识的任务：{kind}")
-    return jobs.public(jobs.submit(ep, kind, title, steps))
-
-
-# ---------------------------------------------------------------- 接口
-
-
-@dataclass
-class Request:
-    query: dict[str, str]
-    body: dict
-
-
-@dataclass
-class Binary:
-    data: bytes
-    content_type: str
-
-
-ROUTES: list[tuple[str, re.Pattern, Callable]] = []
-
-
-def route(method: str, pattern: str) -> Callable:
-    def register(fn: Callable) -> Callable:
-        ROUTES.append((method, re.compile(pattern), fn))
-        return fn
-    return register
 
 
 @route("GET", r"/api/settings")
@@ -880,7 +69,7 @@ def api_test_llm(req: Request) -> dict:
 
 @route("GET", r"/api/voice-sample")
 def api_voice_sample(req: Request) -> Binary:
-    return Binary(voice_sample(req.query.get("voice", ""), req.query.get("rate", be.DEFAULT_RATE)), "audio/mpeg")
+    return Binary(voice_sample(req.query.get("voice", ""), req.query.get("rate", DEFAULT_RATE)), "audio/mpeg")
 
 
 @route("GET", r"/api/episodes")
@@ -893,12 +82,12 @@ CREATE_LOCK = threading.Lock()
 
 @route("POST", r"/api/episodes")
 def api_create_episode(req: Request) -> dict:
-    data = new_episode(req.body.get("options") or {})  # 先检查，格式不对就不新建
+    data = episode_from_options(req.body.get("options") or {})  # 先检查，格式不对就不新建
     with CREATE_LOCK:
         ep = next_episode_id()
         write_script(ep, req.body, None)
         episode_dir(ep).mkdir(parents=True, exist_ok=True)
-        be.write_json(episode_dir(ep) / be.EPISODE_FILE, data)
+        write_json(episode_dir(ep) / EPISODE_FILE, data)
     return summary(ep)
 
 
@@ -913,9 +102,9 @@ def api_save_script(req: Request, ep: str) -> dict:
     check_episode(ep)
     if jobs.active(ep):
         raise HttpError(409, BUSY)
-    write_script(ep, req.body, be.find_script(ep, None))
-    if (episode_dir(ep) / be.EPISODE_FILE).exists():
-        jobs.submit(ep, "voice", "更新配音和时间线", [py("build_episode.py", ep)])
+    write_script(ep, req.body, find_script(ep, None))
+    if (episode_dir(ep) / EPISODE_FILE).exists():
+        queue_job(ep, "voice")
     return detail(ep)
 
 
@@ -923,7 +112,7 @@ def api_save_script(req: Request, ep: str) -> dict:
 def api_save_episode(req: Request, ep: str) -> dict:
     """保存网页上改过的设置（episode.json），然后在后台更新配音、字幕和时间线（没改声音时几秒就好）。"""
     check_episode(ep)
-    path = episode_dir(ep) / be.EPISODE_FILE
+    path = episode_dir(ep) / EPISODE_FILE
     data = req.body.get("episode")
     validate_episode(data)
     if jobs.active(ep):
@@ -931,8 +120,8 @@ def api_save_episode(req: Request, ep: str) -> dict:
     if path.exists():
         shutil.copyfile(path, path.with_name("episode.bak.json"))
     path.parent.mkdir(parents=True, exist_ok=True)
-    be.write_json(path, data)
-    return {"job": jobs.public(jobs.submit(ep, "voice", "更新配音和时间线", [py("build_episode.py", ep)]))}
+    write_json(path, data)
+    return {"job": jobs.public(queue_job(ep, "voice"))}
 
 
 @route("POST", r"/api/episodes/([A-Za-z0-9-]+)/jobs")
@@ -977,231 +166,7 @@ def reveal(path: Path) -> None:
         raise HttpError(500, f"打不开文件夹：{err}") from err
 
 
-# ---------------------------------------------------------------- HTTP
-
-
-def safe_file(base: Path, rel: str) -> Path | None:
-    """base 文件夹里的文件；不允许跳出 base，也不提供以 . 开头的文件。"""
-    parts = [p for p in re.split(r"[\\/]", rel) if p]
-    if not parts or any(p.startswith(".") for p in parts):
-        return None
-    path = base.joinpath(*parts).resolve()
-    root = base.resolve()
-    return path if root in path.parents and path.is_file() else None
-
-
-NO_BUILD_PAGE = """<!doctype html><meta charset="utf-8"><title>图文口播视频</title>
-<body style="font-family:system-ui,sans-serif;padding:40px;line-height:1.8">
-<h2>网页还没有构建</h2><p>请在项目文件夹里运行 <code>npm run web</code>（会先构建网页再启动）。</p></body>"""
-
-
-class Server(ThreadingHTTPServer):
-    daemon_threads = True
-    # Windows 上 SO_REUSEADDR 会让两个程序同时占用同一个端口，端口被占用时应该直接报错
-    allow_reuse_address = os.name != "nt"
-    local_only = True
-
-
-class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-    server_version = "ImageStoryVideo"
-    server: Server
-
-    def log_message(self, format: str, *args) -> None:  # 不逐条打印请求
-        pass
-
-    def do_GET(self) -> None:
-        self.handle_request("GET")
-
-    def do_HEAD(self) -> None:
-        self.handle_request("HEAD")
-
-    def do_POST(self) -> None:
-        self.handle_request("POST")
-
-    def do_PUT(self) -> None:
-        self.handle_request("PUT")
-
-    def send_response(self, code: int, message: str | None = None) -> None:
-        self.response_started = True
-        super().send_response(code, message)
-
-    def handle_request(self, method: str) -> None:
-        self.response_started = False  # 同一个连接会处理多个请求
-        url = urlsplit(self.path)
-        path = unquote(url.path)
-        query = {k: v[-1] for k, v in parse_qs(url.query).items()}
-        try:
-            body = self.read_json() if method in ("POST", "PUT") else {}
-            if not self.host_allowed():
-                raise HttpError(403, "只允许通过本机地址（127.0.0.1 或 localhost）或 IP 地址访问")
-            if path.startswith("/api/"):
-                self.handle_api(method, path, Request(query, body))
-            elif method in ("GET", "HEAD"):
-                self.handle_static(path, query, method == "HEAD")
-            else:
-                raise HttpError(405, "不支持这个请求")
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            self.close_connection = True
-        except Exception as err:
-            if not isinstance(err, HttpError):
-                traceback.print_exc()
-            if method in ("POST", "PUT") or not isinstance(err, HttpError):
-                self.close_connection = True
-            if self.response_started:  # 响应已经发出一半，不能再接着写错误信息，断开连接让浏览器重试
-                self.close_connection = True
-                return
-            with contextlib.suppress(OSError):
-                if isinstance(err, HttpError):
-                    self.send_json({"error": err.message, "code": err.code}, err.status)
-                else:
-                    self.send_json({"error": "网页后台出错了，详情见运行 npm run web 的终端窗口"}, 500)
-
-    def read_json(self) -> dict:
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            raise HttpError(400, "Content-Length 格式不对") from None
-        if length < 0:
-            raise HttpError(400, "Content-Length 不能为负数")
-        if length > 10_000_000:
-            raise HttpError(413, "内容太大")
-        raw = self.rfile.read(length) if length > 0 else b""
-        if not raw:
-            return {}
-        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
-            raise HttpError(415, "只接受 JSON")
-        try:
-            data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            raise HttpError(400, "JSON 格式不对") from None
-        if not isinstance(data, dict):
-            raise HttpError(400, "JSON 格式不对")
-        return data
-
-    def host_allowed(self) -> bool:
-        """检查 Host，防止别的网站用 DNS 重绑定的办法访问这里：重绑定要用对方的域名，所以只认本机地址，
-        监听局域网时再加上 IP 地址和本机的计算机名。"""
-        host = (self.headers.get("Host") or "").lower()
-        name = host[1:].split("]", 1)[0] if host.startswith("[") else host.rsplit(":", 1)[0]
-        if name in LOCAL_HOSTS:
-            return True
-        if self.server.local_only:
-            return False
-        try:
-            ipaddress.ip_address(name)
-            return True
-        except ValueError:
-            return name in {socket.gethostname().lower(), socket.getfqdn().lower()}
-
-    def same_origin(self) -> bool:
-        origin = self.headers.get("Origin")
-        return not origin or urlsplit(origin).netloc.lower() == (self.headers.get("Host") or "").lower()
-
-    def handle_api(self, method: str, path: str, req: Request) -> None:
-        if method != "GET" and not self.same_origin():
-            raise HttpError(403, "拒绝了来自其他网站的请求")
-        for route_method, pattern, handler in ROUTES:
-            m = pattern.fullmatch(path)
-            if m and route_method == method:
-                result = handler(req, *m.groups())
-                if isinstance(result, Binary):
-                    self.send_bytes(result.data, result.content_type, "max-age=3600")
-                else:
-                    self.send_json(result)
-                return
-        raise HttpError(404, "没有这个接口")
-
-    def send_bytes(self, data: bytes, content_type: str, cache: str = "no-store", status: int = 200) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", cache)
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(data)
-
-    def send_json(self, data, status: int = 200) -> None:
-        self.send_bytes(json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8",
-                        status=status)
-
-    def handle_static(self, path: str, query: dict[str, str], head: bool) -> None:
-        if path in ("/", "/index.html"):
-            index = DIST_DIR / "index.html"
-            if not index.is_file():
-                return self.send_bytes(NO_BUILD_PAGE.encode("utf-8"), "text/html; charset=utf-8")
-            return self.send_file(index, head, "no-cache")
-        if path.startswith("/out/"):
-            file = safe_file(OUT_DIR, path[5:])
-        else:
-            file = safe_file(DIST_DIR, path) or safe_file(be.ASSET_DIR, path)
-        if file is None:
-            raise HttpError(404, "找不到这个文件")
-        # 带版本号的网址和构建出的文件（文件名里有哈希）内容不会变，其余每次都向服务器确认
-        immutable = "v" in query or path.startswith("/assets/")
-        self.send_file(file, head, "public, max-age=31536000, immutable" if immutable else "no-cache",
-                       query.get("download"))
-
-    def send_file(self, file: Path, head: bool, cache: str, download: str | None = None) -> None:
-        st = file.stat()
-        etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
-        sent = [t.strip().removeprefix("W/") for t in (self.headers.get("If-None-Match") or "").split(",")]
-        if etag in sent or "*" in sent:
-            self.send_response(304)
-            self.send_header("ETag", etag)
-            self.send_header("Cache-Control", cache)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        size = st.st_size
-        start, end, status = 0, size - 1, 200
-        m = re.fullmatch(r"bytes=(\d*)-(\d*)", (self.headers.get("Range") or "").strip())
-        if m and size and (m.group(1) or m.group(2)):
-            if m.group(1):
-                start = int(m.group(1))
-                end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
-            else:  # bytes=-500：最后 500 个字节
-                start = max(0, size - int(m.group(2)))
-            if start > end:
-                self.send_response(416)
-                self.send_header("Content-Range", f"bytes */{size}")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            status = 206
-        self.send_response(status)
-        self.send_header("Content-Type", CONTENT_TYPES.get(file.suffix.lower(), "application/octet-stream"))
-        self.send_header("Content-Length", str(end - start + 1 if size else 0))
-        self.send_header("Accept-Ranges", "bytes")
-        self.send_header("ETag", etag)
-        self.send_header("Last-Modified", formatdate(st.st_mtime, usegmt=True))
-        self.send_header("Cache-Control", cache)
-        if status == 206:
-            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-        if download:
-            name = re.sub(r'[\\/:*?"<>|\r\n]+', "_", download).strip() or file.name
-            self.send_header("Content-Disposition",
-                             f"attachment; filename=\"{quote(file.name)}\"; filename*=UTF-8''{quote(name)}")
-        self.end_headers()
-        if head or not size:
-            return
-        # 每次只打开文件读一小段：浏览器慢慢接收时也不会一直占着文件，脚本才能替换它（Windows 上打开着的文件不能被替换）
-        pos = start
-        with contextlib.suppress(FileNotFoundError, PermissionError):  # 发送途中文件被删掉或正在被替换
-            while pos <= end:
-                with open(file, "rb") as f:
-                    f.seek(pos)
-                    chunk = f.read(min(1 << 20, end - pos + 1))
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                pos += len(chunk)
-        if pos <= end:  # 文件中途变短了：没法按 Content-Length 发完，断开连接，浏览器会重新请求
-            self.close_connection = True
-
-
 def main() -> None:
-    be.fix_stdio()
     parser = argparse.ArgumentParser(description="网页版：在浏览器里点一点做视频")
     parser.add_argument("--host", default="127.0.0.1", help="监听地址，默认只允许本机访问")
     parser.add_argument("--port", type=int, default=3100, help="端口，默认 3100")
@@ -1216,14 +181,14 @@ def main() -> None:
         print("注意：没有找到 Node.js 或项目依赖，没法导出视频（先在项目文件夹里运行 npm install）")
     if not (DIST_DIR / "index.html").is_file():
         print("注意：网页还没有构建，请用 npm run web 启动（会先构建网页）")
-    if be.DATA_DIR != ROOT:
-        print(f"数据目录：{be.DATA_DIR}" + ("" if be.DATA_DIR.is_dir() else "（还不存在，新建视频时会自动创建）"))
+    if DATA_DIR != ROOT:
+        print(f"数据目录：{DATA_DIR}" + ("" if DATA_DIR.is_dir() else "（还不存在，新建视频时会自动创建）"))
     Server.local_only = args.host in LOCAL_HOSTS
     try:
         server = Server((args.host, args.port), Handler)
     except OSError as err:
-        be.die(f"没能在端口 {args.port} 启动网页（{err.strerror or err}），可能被别的程序占用了。"
-               f"换一个端口试试：npm run web -- --port {args.port + 1}")
+        raise UserError(f"没能在端口 {args.port} 启动网页（{err.strerror or err}），可能被别的程序占用了。"
+                           f"换一个端口试试：npm run web -- --port {args.port + 1}") from None
     url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::', '') else args.host}:{args.port}"
     print(f"网页已启动：{url}（按 Ctrl+C 停止）", flush=True)
     if not Server.local_only:
@@ -1240,4 +205,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_cli(main)

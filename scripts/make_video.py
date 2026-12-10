@@ -19,25 +19,30 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import build_episode as be  # noqa: E402
+from build_episode import build  # noqa: E402
+from core.cli import clock, report_stage, run_cli, UserError  # noqa: E402
+from core.episode_json import is_prepared, load_episode  # noqa: E402
+from core.image_files import find_image  # noqa: E402
+from core.project import check_episode_id, EPISODE_FILE, EPISODES_DIR, rel, ROOT  # noqa: E402
+from core.script_text import find_script, missing_script  # noqa: E402
 import gen_image as gi  # noqa: E402
 import prepare as pp  # noqa: E402
 import render as rd  # noqa: E402
-from api_common import llm_settings, missing_llm_vars  # noqa: E402
-from envfile import load_env  # noqa: E402
+from core.api_common import llm_settings, missing_llm_vars  # noqa: E402
+from core.envfile import load_env  # noqa: E402
 
 
 def stage(n: int, title: str) -> None:
     print(f"\n========== [{n}/4] {title} ==========", flush=True)
+    report_stage(f"第 {n}/4 步：{title}")
 
 
 def prepared(episode: str) -> bool:
-    path = be.EPISODES_DIR / episode / be.EPISODE_FILE
-    return path.exists() and bool(str(be.load_episode(path).get("prompt") or "").strip())
+    path = EPISODES_DIR / episode / EPISODE_FILE
+    return path.exists() and is_prepared(load_episode(path))
 
 
 def main() -> None:
-    be.fix_stdio()
     parser = argparse.ArgumentParser(description="一键生成：文案 → AI 准备 → 配音 → 出图 → 导出")
     parser.add_argument("episode", help="集数编号，例如 002")
     parser.add_argument("--script", help="文案 .md 路径（默认自动找 texts/ 里以集数编号开头的 .md）")
@@ -46,25 +51,25 @@ def main() -> None:
     parser.add_argument("--voice", help="还没准备过时用的配音音色")
     parser.add_argument("--rate", help="还没准备过时用的语速，如 -10%%（放慢时要写成 --rate=-10%%）")
     args = parser.parse_args()
-    be.check_episode_id(args.episode)
+    check_episode_id(args.episode)
 
-    load_env(be.ROOT)
+    load_env(ROOT)
     started = time.time()
     episode = args.episode
     output = Path(args.output).resolve() if args.output else None
 
     # ---- 预检：在花钱之前，把能检查的都检查一遍
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
-        be.die("没有找到 ffmpeg，请先安装（winget install Gyan.FFmpeg）")
+        raise UserError("没有找到 ffmpeg，请先安装（winget install Gyan.FFmpeg）")
     node = rd.node_or_die()
-    md_path = be.find_script(episode, args.script)
+    md_path = find_script(episode, args.script)
     if md_path is None or not md_path.exists():
-        be.die(be.missing_script(episode))
-    has_image = be.find_image(episode) is not None
+        raise UserError(missing_script(episode))
+    has_image = find_image(episode) is not None
     need_prepare = not has_image and not prepared(episode)
     if need_prepare and llm_settings() is None:
-        be.die(f"第 {episode} 集还没有画面提示词，需要大模型来写：请在 .env 里填写 {'、'.join(missing_llm_vars())}。\n"
-               "  也可以自己在 episode.json 里填写 prompt 和 imageStyle，再运行这个命令。")
+        raise UserError(f"第 {episode} 集还没有画面提示词，需要大模型来写：请在 .env 里填写 {'、'.join(missing_llm_vars())}。\n"
+                           "  也可以自己在 episode.json 里填写 prompt 和 imageStyle，再运行这个命令。")
     if not has_image:
         gi.pick_provider(args.provider)
 
@@ -75,24 +80,23 @@ def main() -> None:
         print("已经准备过了，跳过。想让大模型重新来一遍，运行 npm run ai -- " + episode + " --force")
 
     stage(2, "配音、字幕、时间线")
-    be.build(episode, args, verbose=False)
+    build(episode, script=args.script, voice=args.voice, rate=args.rate, verbose=False)
 
     stage(3, "出图")
     image = {"done": False, "spent": 0.0, "fixed": False}
     if has_image:
         print("已经有画面了，跳过")
     else:
-        image = gi.run(argparse.Namespace(episode=episode, provider=args.provider, force=False, dry_run=False,
-                                          rebuild=False))
+        image = gi.run(episode, provider_name=args.provider, rebuild=False)
 
     stage(4, "导出视频、音频和封面")
     result = rd.export(episode, output, node, args.script)
 
     video = result["video"]
     print("\n========== 完成 ==========")
-    print(f"视频：{be.rel(video)}（{video.stat().st_size / 1024 / 1024:.0f} MB，{be.clock(result['duration'])}）")
-    print(f"纯音频：{be.rel(result['audio'])}")
-    print(f"封面：{'、'.join(be.rel(p) for p in result['covers'])}")
+    print(f"视频：{rel(video)}（{video.stat().st_size / 1024 / 1024:.0f} MB，{clock(result['duration'])}）")
+    print(f"纯音频：{rel(result['audio'])}")
+    print(f"封面：{'、'.join(rel(p) for p in result['covers'])}")
     print(f"用时：{(time.time() - started) / 60:.1f} 分钟")
     if image["done"]:
         print("本次出图：1 张" + (f"，约 {image['spent']:.2f} 元（参考值，以平台账单为准）" if image["spent"] else ""))
@@ -101,4 +105,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_cli(main)

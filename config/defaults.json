@@ -33,8 +33,17 @@
     "imageSize": [1152, 2048],
     "maxTitle": 8
   },
+  "_imageProviders": "生图平台：keyVar、modelVar、urlVar 是 .env 里的变量名，models 是设置页列出的模型，第一个是默认模型",
   "imageProviders": {
-    "ark": { "model": "doubao-seedream-5-5-261028", "baseUrl": "https://ark.cn-beijing.volces.com/api/v3" },
-    "bailian": { "model": "z-image-turbo", "baseUrl": "https://dashscope.aliyuncs.com" }
+    "ark": {
+      "label": "火山方舟", "keyVar": "ARK_API_KEY", "modelVar": "ARK_IMAGE_MODEL", "urlVar": "ARK_BASE_URL",
+      "baseUrl": "https://ark.cn-beijing.volces.com/api/v3",
+      "models": ["doubao-seedream-5-5-261028", "doubao-seedream-5-0-flash-260915"]
+    },
+    "bailian": {
+      "label": "阿里云百炼", "keyVar": "DASHSCOPE_API_KEY", "modelVar": "DASHSCOPE_IMAGE_MODEL", "urlVar": "DASHSCOPE_BASE_URL",
+      "baseUrl": "https://dashscope.aliyuncs.com",
+      "models": ["z-image-turbo", "qwen-image-3.0", "qwen-image-3.0-pro", "qwen-image-2.1-turbo"]
+    }
   }
 }

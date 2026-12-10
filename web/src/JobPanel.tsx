@@ -1,10 +1,11 @@
 import { Ban, Check, Clock, X } from "lucide-react";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Job, JobLog, JobStatus } from "./api";
-import { errorText, formatElapsed, isActive, request, RequestError } from "./api";
+import { errorText, isActive, request, RequestError } from "./api";
 import { Alert, Button, Card, Dialog, Disclosure, Progress, Spinner } from "./components/ui";
 import { useInterval } from "./hooks";
 import { cn } from "./lib/cn";
+import { formatElapsed } from "./lib/format";
 
 const STATUS_TEXT: Record<JobStatus, string> = {
   queued: "排队中",
@@ -28,52 +29,6 @@ const STATUS_COLOR: Record<JobStatus, string> = {
   done: "bg-ok",
   failed: "bg-danger",
   cancelled: "bg-white",
-};
-
-// 日志里每条命令对应的步骤名
-const COMMAND_LABELS: [RegExp, string][] = [
-  [/prepare\.py .*--cover/, "重新设计画面"],
-  [/prepare\.py/, "AI 准备"],
-  [/build_episode\.py/, "配音、字幕、时间线"],
-  [/gen_image\.py/, "出图"],
-  [/render\.py/, "导出"],
-  [/make_cover\.py/, "生成封面"],
-  [/make_video\.py/, "一键生成"],
-];
-
-/** 从日志里找出当前步骤和进度：脚本会打印「已合成 10/40」「编码进度 45%」，一键生成会打印「[3/4] 出图」这样的分段标题 */
-const parseProgress = (lines: string[]) => {
-  let stage = "";
-  let subStage = "";
-  let progress: [number, number] | null = null;
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (line.startsWith("$ ")) {
-      stage = COMMAND_LABELS.find(([re]) => re.test(line))?.[1] ?? "";
-      subStage = "";
-      progress = null;
-      continue;
-    }
-    const header = /^=+ \[(\d+)\/(\d+)\] (.+?) =+$/.exec(line);
-    if (header) {
-      stage = `第 ${header[1]}/${header[2]} 步：${header[3]}`;
-      subStage = "";
-      progress = null;
-      continue;
-    }
-    const encode = /^编码进度 (\d+)%/.exec(line);
-    if (encode) {
-      subStage = "编码视频";
-      progress = [Number(encode[1]), 100];
-      continue;
-    }
-    const m = /已合成 (\d+)\/(\d+)/.exec(line);
-    if (m) {
-      subStage = "合成配音";
-      progress = [Number(m[1]), Number(m[2])];
-    }
-  }
-  return { stage: subStage && stage ? `${stage} · ${subStage}` : stage || subStage, progress };
 };
 
 export const JobPanel: React.FC<{ job: Job; onFinished: () => void }> = ({ job, onFinished }) => {
@@ -159,7 +114,9 @@ export const JobPanel: React.FC<{ job: Job; onFinished: () => void }> = ({ job, 
     }
   };
 
-  const { stage, progress } = parseProgress(lines);
+  const { progress } = info;
+  // 进度由脚本报告给后台（core/cli.py 的 report_stage、report_progress）：一键生成的第几步 · 这一步里在做什么
+  const stage = [info.stage, progress?.label].filter(Boolean).join(" · ");
   const last = [...lines].reverse().find((l) => l.trim() && !l.startsWith("$ "))?.trim() ?? "";
   const started = info.started ?? info.created;
   const elapsed = (info.finished ?? now) - started;
@@ -197,12 +154,12 @@ export const JobPanel: React.FC<{ job: Job; onFinished: () => void }> = ({ job, 
           {stage ? (
             <div className="text-label font-extrabold">
               {stage}
-              {progress ? `（${progress[0]}/${progress[1]}）` : ""}
+              {progress ? `（${progress.done}/${progress.total}）` : ""}
             </div>
           ) : null}
           <Progress
             label={stage || info.title}
-            value={progress ? (100 * progress[0]) / Math.max(progress[1], 1) : null}
+            value={progress ? (100 * progress.done) / Math.max(progress.total, 1) : null}
           />
           {last ? <div className="truncate text-xs text-muted">{last}</div> : null}
         </div>

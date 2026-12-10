@@ -1,3 +1,4 @@
+import type { ImageProvider, ProviderKey } from "../../src/config";
 import { CONFIG } from "../../src/config";
 import type { SoundOptions, Stage } from "./api";
 import type { Tone } from "./components/ui";
@@ -75,33 +76,30 @@ export const coverLabel = (episode: string, fileName: string) => {
   return COVER_LABELS[id] ?? id;
 };
 
-const providerDefaults = CONFIG.imageProviders;
-
-export const PROVIDERS = {
+// 变量名、显示名、默认模型和接口地址在 config/defaults.json 的 imageProviders，这里只补上设置页的说明和链接
+const PROVIDER_PAGES: Record<ProviderKey, { note: string; links: { label: string; href: string }[] }> = {
   ark: {
-    label: "火山方舟",
     note: "Seedream，即梦、豆包同款模型",
-    keyVar: "ARK_API_KEY",
-    modelVar: "ARK_IMAGE_MODEL",
-    urlVar: "ARK_BASE_URL",
-    defaultModel: providerDefaults.ark.model,
-    defaultUrl: providerDefaults.ark.baseUrl,
     links: [
       { label: "开通模型", href: "https://ark.volcengine.com/region:cn-beijing/openManagement?tab=ComputerVision" },
       { label: "创建 API Key", href: "https://ark.volcengine.com/region:cn-beijing/apiKey" },
     ],
   },
   bailian: {
-    label: "阿里云百炼",
     note: "千问生图、Z-Image",
-    keyVar: "DASHSCOPE_API_KEY",
-    modelVar: "DASHSCOPE_IMAGE_MODEL",
-    urlVar: "DASHSCOPE_BASE_URL",
-    defaultModel: providerDefaults.bailian.model,
-    defaultUrl: providerDefaults.bailian.baseUrl,
     links: [
       { label: "百炼控制台", href: "https://bailian.console.aliyun.com/" },
       { label: "获取 API Key", href: "https://help.aliyun.com/zh/model-studio/get-api-key" },
     ],
   },
-} as const;
+};
+
+/** 设置页上的顺序：火山方舟在前 */
+export const PROVIDER_KEYS: ProviderKey[] = ["ark", "bailian"];
+
+const provider = (key: ProviderKey) => {
+  const p: ImageProvider = CONFIG.imageProviders[key];
+  return { ...p, ...PROVIDER_PAGES[key], defaultModel: p.models[0] };
+};
+
+export const PROVIDERS: Record<ProviderKey, ReturnType<typeof provider>> = { ark: provider("ark"), bailian: provider("bailian") };

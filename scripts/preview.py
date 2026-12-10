@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["edge-tts>=7.2", "pypinyin>=0.55"]
+# dependencies = ["edge-tts>=7.2"]
 # ///
 """预览：打开 Remotion Studio，左侧选 ep001 这样的集数、按空格播放；ep001-backdrop 是视频背景，ep001-cover 等是封面。
 
@@ -17,23 +17,25 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import build_episode as be  # noqa: E402
+from core.cli import run_cli  # noqa: E402
+from core.project import ASSET_DIR, REMOTION_CLI, ROOT  # noqa: E402
+from core.registry import sync_registry  # noqa: E402
 import render as rd  # noqa: E402
 
 
 def main() -> None:
     node = rd.node_or_die()
-    be.sync_registry()
+    sync_registry()
     args = sys.argv[1:]
     if not any(a == "--public-dir" or a.startswith("--public-dir=") for a in args):
-        be.ASSET_DIR.mkdir(parents=True, exist_ok=True)
-        args.insert(0, f"--public-dir={be.ASSET_DIR}")
+        ASSET_DIR.mkdir(parents=True, exist_ok=True)
+        args.insert(0, f"--public-dir={ASSET_DIR}")
     try:
-        code = subprocess.call([node, str(rd.REMOTION_CLI), "studio", *args], cwd=be.ROOT)
+        code = subprocess.call([node, str(REMOTION_CLI), "studio", *args], cwd=ROOT)
     except KeyboardInterrupt:
         code = 130
     sys.exit(code)
 
 
 if __name__ == "__main__":
-    main()
+    run_cli(main)

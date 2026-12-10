@@ -25,9 +25,18 @@ from pypinyin import Style, lazy_pinyin, pinyin
 from pypinyin.contrib.tone_convert import to_tone3
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import build_episode as be  # noqa: E402
-from api_common import ApiError, LLMError, chat, llm_settings, missing_llm_vars  # noqa: E402
-from envfile import env, load_env  # noqa: E402
+from build_episode import build  # noqa: E402
+from core.cli import run_cli, UserError  # noqa: E402
+from core.episode_json import (  # noqa: E402
+    DEFAULT_NEGATIVE, DEFAULT_VOICE, episode_problem, is_prepared, load_episode, MAX_POSTER_TITLE, new_episode,
+)
+from core.fsutil import write_json  # noqa: E402
+from core.image_files import find_image  # noqa: E402
+from core.poster import STYLE_SUFFIX  # noqa: E402
+from core.project import check_episode_id, EPISODE_FILE, EPISODES_DIR, rel, ROOT  # noqa: E402
+from core.script_text import find_script, missing_script, script_pieces, titles_from_filename  # noqa: E402
+from core.api_common import ApiError, LLMError, chat, llm_settings, missing_llm_vars  # noqa: E402
+from core.envfile import env, load_env  # noqa: E402
 
 PRONOUNCE_CHUNK_CHARS = 1500  # 长文案审校读音时的分块字数上限，避免遗漏后半段或输出截断
 HANZI_RE = re.compile(r"[\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003134f]+")
@@ -67,7 +76,7 @@ COVER_PROMPT = f"""你是图文口播视频的海报设计师。下面是一期�
 5. style：画风描述，40–80 字，写清楚绘画媒介和技法、笔触、主色调、质感和光线氛围。只写怎么画，不写画什么。不要写具体画家、动画公司或作品的名字；不要写纸张、画布、装裱、边框。
 6. visual：画面说明，不超过 10 个字。
 7. prompt：中文出图提示词，60–120 字，只描述画面内容：主体、动作、场景、时代细节（服饰、建筑、器物要符合对应的时代）、光线氛围和主体在画面中的位置。不要写画风、画面比例和标题文字（会统一追加）。除了海报标题，画面里不能出现其他文字、标语、牌匾、印章；抽象的概念要转化成具体可见的场景或象征物。
-8. title：写在海报上的标题，2–{be.MAX_POSTER_TITLE} 个字，从视频标题里提炼最核心、最有记忆点的说法（例如「夏朝是怎么诞生的？中国第一个王朝的起源」写成「夏朝的诞生」），不要标点和引号。视频标题本来就不长时直接用。
+8. title：写在海报上的标题，2–{MAX_POSTER_TITLE} 个字，从视频标题里提炼最核心、最有记忆点的说法（例如「夏朝是怎么诞生的？中国第一个王朝的起源」写成「夏朝的诞生」），不要标点和引号。视频标题本来就不长时直接用。
 9. titleStyle：标题字体的样式，10–25 字，写清楚字体和质感，要和画风、题材相配，例如「苍劲的金色毛笔行书」「圆润可爱的手绘字」「厚重的金属质感宋体字」。字要一眼能认出来，不要用篆书、草书、甲骨文这类难认的字体。
 
 只输出 JSON，不要输出解释，格式：
@@ -81,7 +90,7 @@ class PlanError(Exception):
 def require_llm() -> tuple[str, str, str]:
     settings = llm_settings()
     if settings is None:
-        be.die(
+        raise UserError(
             f"还没有配置大模型：请在 .env 里填写 {'、'.join(missing_llm_vars())}（参考 .env.example）。\n"
             "  不想配置的话，也可以自己在 episode.json 里填写画面提示词（prompt）和画风（imageStyle）。"
         )
@@ -94,8 +103,7 @@ def ask(settings: tuple[str, str, str], messages: list[dict]) -> str:
     except LLMError as err:
         raise PlanError(str(err)) from None
     except ApiError as err:
-        be.die(f"调用大模型失败：{err}")
-        raise
+        raise UserError(f"调用大模型失败：{err}") from None
 
 
 def extract_json(content: str):
@@ -360,9 +368,9 @@ def check_cover(obj) -> dict:
         raise PlanError("style 没有写，或者太短")
     if len(prompt) < 15:
         raise PlanError("prompt 没有写，或者太短")
-    if not 2 <= len(title) <= be.MAX_POSTER_TITLE:
-        raise PlanError(f"title 要 2–{be.MAX_POSTER_TITLE} 个字（现在是「{title}」）")
-    return {"name": name, "imageStyle": f"{style[:200]}，{be.STYLE_SUFFIX}",
+    if not 2 <= len(title) <= MAX_POSTER_TITLE:
+        raise PlanError(f"title 要 2–{MAX_POSTER_TITLE} 个字（现在是「{title}」）")
+    return {"name": name, "imageStyle": f"{style[:200]}，{STYLE_SUFFIX}",
             "visual": str(obj.get("visual") or "").strip()[:16], "prompt": prompt[:400],
             "posterTitle": title, "titleStyle": title_style[:40]}
 
@@ -373,8 +381,8 @@ def design_cover(cfg, heading: str, text: str) -> dict:
     try:
         cover = ask_json(cfg, COVER_PROMPT, f"视频标题：{heading}\n\n文案：\n{sample_text(text, 12000)}", check_cover)
     except PlanError as err:
-        be.die(f"没能让大模型设计画面（{err}），可以重试一次，或者自己在 episode.json 里填写 imageStyle 和 prompt")
-    print(f"  画风：{cover['name'] or '（没有名称）'}——{cover['imageStyle'].removesuffix('，' + be.STYLE_SUFFIX)}")
+        raise UserError(f"没能让大模型设计画面（{err}），可以重试一次，或者自己在 episode.json 里填写 imageStyle 和 prompt")
+    print(f"  画风：{cover['name'] or '（没有名称）'}——{cover['imageStyle'].removesuffix('，' + STYLE_SUFFIX)}")
     print(f"  画面：{cover['visual']}——{cover['prompt']}")
     print(f"  标题：「{cover['posterTitle']}」，{cover['titleStyle'] or '（没有写字体）'}")
     return cover
@@ -384,28 +392,31 @@ def prepare(episode: str, md_path: Path, cover_only: bool = False, voice: str | 
             rate: str | None = None) -> bool:
     """读音 + 画面，写进 episode.json（其他设置保留）。返回画面提示词有没有变。"""
     cfg = require_llm()
-    ep_dir = be.EPISODES_DIR / episode
-    path = ep_dir / be.EPISODE_FILE
+    ep_dir = EPISODES_DIR / episode
+    path = ep_dir / EPISODE_FILE
     if path.exists():
         # 文件坏了也要能重新准备（网页上就是让用户这样修的）：备份坏文件，按默认设置重来
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-            problem = be.episode_problem(data)
-        except ValueError as err:
-            data, problem = None, f"格式有误：{err}"
+            data = load_episode(path)
+            problem = episode_problem(data)
+        except UserError as err:
+            problem = str(err)
         if problem:
             shutil.copyfile(path, ep_dir / "episode.broken.json")
-            print(f"注意：{be.rel(path)} 有问题（{problem}），已备份为 episode.broken.json，按默认设置重新生成")
-            data = be.new_episode()
+            print(f"注意：{rel(path)} 有问题，已备份为 episode.broken.json，按默认设置重新生成。问题是：{problem}")
+            data = new_episode()
     else:
-        data = be.new_episode()
+        data = new_episode()
     if voice:
         data["voice"] = voice
     if rate:
         data["rate"] = rate
-    title, subtitle = be.titles_from_filename(md_path)
+    problem = episode_problem(data)  # 命令行传进来的音色、语速写错了，在调用大模型之前就说
+    if problem:
+        raise UserError(problem)
+    title, subtitle = titles_from_filename(md_path)
     heading = f"{title}{'——' + subtitle if subtitle else ''}"
-    full_text = "\n".join(t for _, ts in be.script_pieces(md_path) for t in ts)
+    full_text = "\n".join(t for _, ts in script_pieces(md_path) for t in ts)
     warnings: list[str] = []
     if not cover_only:
         data["pronunciation"] = find_pronunciation(cfg, heading, full_text, warnings)
@@ -416,12 +427,12 @@ def prepare(episode: str, md_path: Path, cover_only: bool = False, voice: str | 
                 posterTitle=cover["posterTitle"], titleStyle=cover["titleStyle"])
     # 以前默认的负面提示词里有「文字」，会和画进图里的标题打架
     if data.get("negativePrompt", "").startswith("文字，字母，"):
-        data["negativePrompt"] = be.DEFAULT_NEGATIVE
+        data["negativePrompt"] = DEFAULT_NEGATIVE
     ep_dir.mkdir(parents=True, exist_ok=True)
     if path.exists():
         shutil.copyfile(path, ep_dir / "episode.bak.json")
-    be.write_json(path, data)
-    print(f"已写入 {be.rel(path)}" + ("（旧文件备份为 episode.bak.json）" if (ep_dir / "episode.bak.json").exists() else ""))
+    write_json(path, data)
+    print(f"已写入 {rel(path)}" + ("（旧文件备份为 episode.bak.json）" if (ep_dir / "episode.bak.json").exists() else ""))
     if data.get("pronunciation") and not cover_only:
         print(f"改读的 {len(data['pronunciation'])} 处写在 pronunciation 里，建议在预览里听一下；读得不对就修改或删掉，"
               f"再运行 npm run voice -- {episode}")
@@ -431,35 +442,34 @@ def prepare(episode: str, md_path: Path, cover_only: bool = False, voice: str | 
 
 
 def main() -> None:
-    be.fix_stdio()
     parser = argparse.ArgumentParser(description="用大模型纠正读音、设计画面，然后生成配音和时间线")
     parser.add_argument("episode", help="集数编号，例如 002")
     parser.add_argument("--script", help="文案 .md 路径（默认自动找 texts/ 里以集数编号开头的 .md）")
     parser.add_argument("--force", action="store_true", help="已经准备过时重新来一遍（读音和画面都重写，旧文件备份）")
     parser.add_argument("--cover", action="store_true", help="只重新设计画面，读音和其他设置不动")
-    parser.add_argument("--voice", help=f"配音音色（默认 {be.DEFAULT_VOICE}）")
+    parser.add_argument("--voice", help=f"配音音色（默认 {DEFAULT_VOICE}）")
     parser.add_argument("--rate", help="语速，如 -10%%（放慢时要写成 --rate=-10%%）")
     args = parser.parse_args()
-    be.check_episode_id(args.episode)
+    check_episode_id(args.episode)
 
-    load_env(be.ROOT)
+    load_env(ROOT)
     require_llm()
-    md_path = be.find_script(args.episode, args.script)
+    md_path = find_script(args.episode, args.script)
     if md_path is None or not md_path.exists():
-        be.die(be.missing_script(args.episode))
+        raise UserError(missing_script(args.episode))
     if not shutil.which("ffmpeg"):
-        be.die("没有找到 ffmpeg，请先安装（例如 winget install Gyan.FFmpeg）")
-    path = be.EPISODES_DIR / args.episode / be.EPISODE_FILE
+        raise UserError("没有找到 ffmpeg，请先安装（例如 winget install Gyan.FFmpeg）")
+    path = EPISODES_DIR / args.episode / EPISODE_FILE
     if path.exists() and not (args.force or args.cover):
-        data = be.load_episode(path)
-        if str(data.get("prompt") or "").strip() or data.get("pronunciation"):
-            be.die(f"第 {args.episode} 集已经准备过了。要重新来一遍请加 --force（读音和画面都会重写，旧文件会备份）；"
-                   "只想重新设计画面，请用 --cover")
+        data = load_episode(path)
+        if is_prepared(data) or data.get("pronunciation"):
+            raise UserError(f"第 {args.episode} 集已经准备过了。要重新来一遍请加 --force（读音和画面都会重写，旧文件会备份）；"
+                               "只想重新设计画面，请用 --cover")
     changed = prepare(args.episode, md_path, args.cover, args.voice, args.rate)
-    be.build(args.episode, args)
-    if changed and be.find_image(args.episode):
+    build(args.episode, script=args.script, voice=args.voice, rate=args.rate)
+    if changed and find_image(args.episode):
         print(f"画面提示词变了，已有的图片要重画才会用上：npm run image -- {args.episode} --force")
 
 
 if __name__ == "__main__":
-    main()
+    run_cli(main)

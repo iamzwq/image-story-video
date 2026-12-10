@@ -5,7 +5,7 @@ build/
 web/dist/
 __pycache__/
 .env
-.env.tmp
+..env.*.tmp
 public/episodes/*/episode.bak.json
 public/episodes/
 texts/

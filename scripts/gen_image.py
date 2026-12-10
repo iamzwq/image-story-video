@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import dataclasses
 import json
 import random
 import re
@@ -29,12 +30,20 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import build_episode as be  # noqa: E402
-from api_common import ApiError, LLMError, chat, classify_error, download, llm_settings, post_json  # noqa: E402
-from envfile import env, load_env  # noqa: E402
+from build_episode import build  # noqa: E402
+from core.cli import run_cli, UserError  # noqa: E402
+from core.episode_json import load_episode, read_episode  # noqa: E402
+from core.fsutil import atomic_output, write_json  # noqa: E402
+from core.image_files import find_image, write_image_meta  # noqa: E402
+from core.poster import image_prompt, negative_prompt, POSTER_SIZE  # noqa: E402
+from core.project import (  # noqa: E402
+    check_episode_id, CONFIG, EPISODE_FILE, EPISODES_DIR, IMAGE_EXTS, IMAGE_STEM, rel, ROOT,
+)
+from core.api_common import ApiError, LLMError, chat, classify_error, download, llm_settings, post_json  # noqa: E402
+from core.envfile import env, load_env  # noqa: E402
 
 # 生图分辨率在 config/defaults.json 的 poster.imageSize：9:16 竖图 1152×2048，约 236 万像素，在 Seedream 按 ≤2.61MP 计费的档位里
-GEN_SIZE = be.POSTER_SIZE
+GEN_SIZE = POSTER_SIZE
 # qwen-image-3.0-pro 输出面积 ≤225 万像素按 1K 档计费（0.25 元），超过按 2K 档（0.5 元），所以把尺寸控制在 1K 档以内
 QWEN_PRO_1K_PIXELS = 2_250_000
 # 2026-11 官网价格（元/张），只用于显示参考费用
@@ -48,7 +57,8 @@ ALIASES = {
     "bailian": "bailian", "aliyun": "bailian", "dashscope": "bailian", "qwen": "bailian", "z-image": "bailian",
     "ark": "ark", "volc": "ark", "volcengine": "ark", "seedream": "ark", "doubao": "ark", "jimeng": "ark",
 }
-LABELS = {"bailian": "阿里云百炼", "ark": "火山方舟"}
+# 各平台的显示名、.env 里的变量名、默认模型和接口地址
+PROVIDERS: dict[str, dict] = CONFIG["imageProviders"]
 REWRITE_PROMPT = (
     "下面这条中文出图提示词被生图平台的内容审核拦截了。请改写它：保留画面的主体、场景和时代特征，"
     "去掉或弱化可能被判定为暴力血腥、色情、政治敏感、真实人物肖像、商标版权的描述，换成中性、含蓄的表达。"
@@ -87,7 +97,7 @@ class Provider:
 
     @property
     def label(self) -> str:
-        return f"{LABELS[self.key]}（{self.model}）"
+        return f"{PROVIDERS[self.key]['label']}（{self.model}）"
 
     def generate(self, prompt: str, negative: str, size: tuple[int, int]) -> bytes:
         if self.key == "bailian":
@@ -149,41 +159,59 @@ class Provider:
 
 def configured_providers(get: Callable[..., str] = env) -> dict[str, Provider]:
     """已经填了 Key 的生图平台。get(变量名, 默认值) 读取配置，默认读环境变量（网页版传入它读到的设置）。
-    没填模型和接口地址时用 config/defaults.json 里 imageProviders 的默认值。"""
+    变量名和没填模型、接口地址时的默认值都在 config/defaults.json 的 imageProviders。"""
     found: dict[str, Provider] = {}
-    defaults = be.CONFIG["imageProviders"]
-    if get("DASHSCOPE_API_KEY"):
-        d = defaults["bailian"]
-        found["bailian"] = Provider(
-            "bailian", get("DASHSCOPE_IMAGE_MODEL", d["model"]), get("DASHSCOPE_API_KEY"),
-            get("DASHSCOPE_BASE_URL", d["baseUrl"]).rstrip("/"),
-        )
-    if get("ARK_API_KEY"):
-        d = defaults["ark"]
-        found["ark"] = Provider(
-            "ark", get("ARK_IMAGE_MODEL", d["model"]), get("ARK_API_KEY"),
-            get("ARK_BASE_URL", d["baseUrl"]).rstrip("/"),
-        )
+    for key, p in PROVIDERS.items():
+        api_key = get(p["keyVar"])
+        if api_key:
+            found[key] = Provider(key, get(p["modelVar"], p["models"][0]), api_key, get(p["urlVar"], p["baseUrl"]).rstrip("/"))
     return found
 
 
-def pick_provider(name: str | None) -> Provider:
-    found = configured_providers()
+class NoProvider(Exception):
+    """选不出生图平台。reason：none 一个都没配置、unknown 不认识的平台名、missing 指定的平台没填 Key、ambiguous 配了两个但没指定。"""
+
+    def __init__(self, reason: str, name: str = "", key: str = "") -> None:
+        super().__init__(reason)
+        self.reason, self.name, self.key = reason, name, key
+
+    def describe(self, templates: dict[str, str]) -> str:
+        """按调用方自己的说法写出原因，模板里可以用 {name}（写错的平台名）、{label}、{var}（没填 Key 的平台和它的变量名）。"""
+        p = PROVIDERS.get(self.key, {})
+        return templates[self.reason].format(name=self.name, label=p.get("label", ""), var=p.get("keyVar", ""))
+
+
+def select_provider(found: dict[str, Provider], name: str) -> Provider:
+    """按名字（可以是别名）从已经填了 Key 的平台里选一个；没指定时只有一个可用的就用它。
+    命令行和网页共用这套规则，选不出来时抛出 NoProvider，由各自的调用方说明怎么解决。"""
     if not found:
-        be.die("还没有配置生图 API Key：把项目根目录的 .env.example 复制为 .env，填写 DASHSCOPE_API_KEY 或 ARK_API_KEY")
-    name = (name or env("IMAGE_PROVIDER")).strip().lower()
+        raise NoProvider("none")
+    name = name.strip().lower()
     if name:
         key = ALIASES.get(name)
         if key is None:
-            be.die(f"不认识的生图平台 {name!r}，可选：bailian（阿里云百炼）或 ark（火山方舟）")
+            raise NoProvider("unknown", name=name)
         if key not in found:
-            var = "DASHSCOPE_API_KEY" if key == "bailian" else "ARK_API_KEY"
-            be.die(f"{LABELS[key]} 还没有配置 API Key：请在 .env 里填写 {var}")
+            raise NoProvider("missing", key=key)
         return found[key]
     if len(found) == 1:
         return next(iter(found.values()))
-    be.die("两个生图平台都配置了：请在 .env 里设置 IMAGE_PROVIDER=bailian 或 IMAGE_PROVIDER=ark，或运行时加 --provider ark")
-    raise AssertionError
+    raise NoProvider("ambiguous")
+
+
+CLI_NO_PROVIDER = {
+    "none": "还没有配置生图 API Key：把项目根目录的 .env.example 复制为 .env，填写 DASHSCOPE_API_KEY 或 ARK_API_KEY",
+    "unknown": "不认识的生图平台 {name!r}，可选：bailian（阿里云百炼）或 ark（火山方舟）",
+    "missing": "{label} 还没有配置 API Key：请在 .env 里填写 {var}",
+    "ambiguous": "两个生图平台都配置了：请在 .env 里设置 IMAGE_PROVIDER=bailian 或 IMAGE_PROVIDER=ark，或运行时加 --provider ark",
+}
+
+
+def pick_provider(name: str | None) -> Provider:
+    try:
+        return select_provider(configured_providers(), name or env("IMAGE_PROVIDER"))
+    except NoProvider as err:
+        raise UserError(err.describe(CLI_NO_PROVIDER)) from None
 
 
 def estimate(model: str) -> float | None:
@@ -201,24 +229,23 @@ def save_image(data: bytes, folder: Path) -> Path:
     if not image_complete(data):
         raise ApiError("图片数据不完整（可能传输中断），没有保存")
     folder.mkdir(parents=True, exist_ok=True)
-    stem = be.IMAGE_STEM
-    if kind == "png":
-        src = folder / f".{stem}.download.png"
-        tmp = folder / f".{stem}.tmp.jpg"
-        src.write_bytes(data)
-        result = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-q:v", "2", "-f", "image2", str(tmp)],
-                                capture_output=True, text=True)
-        src.unlink(missing_ok=True)
-        if result.returncode != 0:
-            tmp.unlink(missing_ok=True)
-            raise ApiError(f"PNG 转 JPEG 失败：{result.stderr.strip()[:200]}")
-        final = folder / f"{stem}.jpg"
-    else:
-        tmp = folder / f".{stem}.tmp.bin"
-        tmp.write_bytes(data)
-        final = folder / f"{stem}.{'jpg' if kind == 'jpeg' else kind}"
-    be.replace_file(tmp, final)
-    for ext in be.IMAGE_EXTS:
+    stem = IMAGE_STEM
+    final = folder / f"{stem}.{'jpg' if kind in ('png', 'jpeg') else kind}"
+    with atomic_output(final) as tmp:
+        if kind == "png":
+            src = folder / f".{stem}.download.png"
+            src.write_bytes(data)
+            try:
+                result = subprocess.run(
+                    ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-q:v", "2", "-f", "image2", str(tmp)],
+                    capture_output=True, text=True)
+            finally:
+                src.unlink(missing_ok=True)
+            if result.returncode != 0:
+                raise ApiError(f"PNG 转 JPEG 失败：{result.stderr.strip()[:200]}")
+        else:
+            tmp.write_bytes(data)
+    for ext in IMAGE_EXTS:
         for old in (folder / f"{stem}{ext}", folder / f"{stem}{ext.upper()}"):
             if old != final and old.exists():
                 old.unlink(missing_ok=True)
@@ -249,29 +276,30 @@ def generate(provider: Provider, prompt: str, negative: str) -> bytes:
     raise ApiError("重试次数已用完")
 
 
-def run(args: argparse.Namespace) -> dict:
-    """出图主流程，返回 {"done": 画了没有, "spent": 参考费用, "fixed": 提示词有没有被改写}。一键生成也调用这里。"""
-    load_env(be.ROOT)
-    ep_dir = be.EPISODES_DIR / args.episode
-    path = ep_dir / be.EPISODE_FILE
+def run(episode: str, *, provider_name: str | None = None, force: bool = False, dry_run: bool = False,
+        rebuild: bool = True) -> dict:
+    """出图主流程，返回 {"done": 画了没有, "spent": 参考费用, "fixed": 提示词有没有被改写}。一键生成也调用这里。
+    rebuild：画好以后更新时间线（一键生成接下来要导出，导出前本来就会更新，所以传 False）。"""
+    load_env(ROOT)
+    ep_dir = EPISODES_DIR / episode
+    path = ep_dir / EPISODE_FILE
     result = {"done": False, "spent": 0.0, "fixed": False}
     if not path.exists():
-        be.die(f"还没有 {be.rel(path)}：先运行 npm run ai -- {args.episode} 让大模型设计画面")
-    data = be.load_episode(path)
-    be.validate(data)
-    existing = be.find_image(args.episode)
-    if existing and not args.force and not args.dry_run:
+        raise UserError(f"还没有 {rel(path)}：先运行 npm run ai -- {episode} 让大模型设计画面")
+    ep = read_episode(path)
+    existing = find_image(episode)
+    if existing and not force and not dry_run:
         print(f"已经有画面了（{existing}），要重画请加 --force")
         return result
-    if not str(data.get("prompt") or "").strip():
-        be.die(f"episode.json 里还没有画面提示词（prompt）：运行 npm run ai -- {args.episode} 让大模型来写，或者自己填写")
-    prompt = be.image_prompt(data)
-    negative = be.negative_prompt(data)
-    if args.dry_run:
+    if not ep.prompt:
+        raise UserError(f"episode.json 里还没有画面提示词（prompt）：运行 npm run ai -- {episode} 让大模型来写，或者自己填写")
+    prompt = image_prompt(ep)
+    negative = negative_prompt(ep)
+    if dry_run:
         print(f"提示词：{prompt}\n负面提示词（只有千问生图会用）：{negative}\n尺寸：{GEN_SIZE[0]}×{GEN_SIZE[1]}（未调用接口）")
         return result
 
-    provider = pick_provider(args.provider)
+    provider = pick_provider(provider_name)
     price = estimate(provider.model)
     print(f"{provider.label}：画 1 张 {GEN_SIZE[0]}×{GEN_SIZE[1]} 的画面" + (f"，约 {price:.2f} 元" if price else "，单价未知"),
           flush=True)
@@ -281,48 +309,47 @@ def run(args: argparse.Namespace) -> dict:
     except ApiError as err:
         llm = llm_settings()
         if not (err.moderation and llm):
-            be.die(str(err))
+            raise UserError(str(err)) from None
         print("被内容审核拦下了，正在让大模型改写提示词后重试…", flush=True)
-        new_prompt = rewrite_prompt(llm, str(data.get("prompt")), str(err))
+        new_prompt = rewrite_prompt(llm, ep.prompt, str(err))
         if not new_prompt:
-            be.die(f"{err}\n  大模型没能改写提示词，请自己修改 episode.json 里的 prompt 后重试")
+            raise UserError(f"{err}\n  大模型没能改写提示词，请自己修改 episode.json 里的 prompt 后重试")
         try:
-            image = generate(provider, be.image_prompt({**data, "prompt": new_prompt}), negative)
+            image = generate(provider, image_prompt(dataclasses.replace(ep, prompt=new_prompt)), negative)
         except ApiError as err2:
-            be.die(f"改写提示词后仍然没有成功：{err2}")
+            raise UserError(f"改写提示词后仍然没有成功：{err2}") from None
         # 重新读取最新的 episode.json 再写回，避免覆盖出图期间的其他改动
-        latest = be.load_episode(path)
+        latest = load_episode(path)
         latest["prompt"] = new_prompt
-        be.write_json(path, latest)
+        write_json(path, latest)
         result["fixed"] = True
         print(f"改写后的提示词已写回 episode.json：{new_prompt}")
     try:
         saved = save_image(image, ep_dir)
     except ApiError as err:
-        be.die(str(err))
-    title = be.poster_title(data)
-    be.write_image_meta(args.episode, saved, title)
+        raise UserError(str(err)) from None
+    title = ep.poster_title
+    write_image_meta(episode, saved, title)
     result.update(done=True, spent=price or 0.0)
-    print(f"已保存 {be.rel(saved)}（{time.time() - started:.0f} 秒）", flush=True)
+    print(f"已保存 {rel(saved)}（{time.time() - started:.0f} 秒）", flush=True)
     if title:
-        print(f"图里画着标题「{title}」，请看一眼字有没有写错；写错了就重画（npm run image -- {args.episode} --force）")
-    if getattr(args, "rebuild", True):
-        be.build(args.episode, verbose=False)
-        print(f"下一步：npm run dev 预览（刷新浏览器即可看到新画面），满意后 npm run render -- {args.episode}")
+        print(f"图里画着标题「{title}」，请看一眼字有没有写错；写错了就重画（npm run image -- {episode} --force）")
+    if rebuild:
+        build(episode, verbose=False)
+        print(f"下一步：npm run dev 预览（刷新浏览器即可看到新画面），满意后 npm run render -- {episode}")
     return result
 
 
 def main() -> None:
-    be.fix_stdio()
     parser = argparse.ArgumentParser(description="调用生图 API 给这一集画竖版画面")
     parser.add_argument("episode", help="集数编号，例如 001")
     parser.add_argument("--provider", help="生图平台：bailian（阿里云百炼）或 ark（火山方舟），默认读 .env 的 IMAGE_PROVIDER")
     parser.add_argument("--force", action="store_true", help="已有画面也重画（会重新收费）")
     parser.add_argument("--dry-run", action="store_true", help="只显示完整的提示词，不调用接口")
     args = parser.parse_args()
-    be.check_episode_id(args.episode)
-    run(args)
+    check_episode_id(args.episode)
+    run(args.episode, provider_name=args.provider, force=args.force, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":
-    main()
+    run_cli(main)

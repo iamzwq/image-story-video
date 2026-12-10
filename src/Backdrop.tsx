@@ -1,17 +1,7 @@
 import React from "react";
-import { AbsoluteFill, Img, useVideoConfig } from "remotion";
-import { assetUrl } from "./assets";
-import { SANS, SERIF } from "./fonts";
-import { fitText } from "./text";
+import { AbsoluteFill, useVideoConfig } from "remotion";
+import { PosterFrame, TitleLines } from "./Poster";
 import type { StoryProps } from "./types";
-
-// 还没有画面时的底色
-export const FALLBACK_BG = "radial-gradient(ellipse at 50% 40%, #2b3048 0%, #151827 55%, #07080d 100%)";
-
-export const Picture: React.FC<{ src: string | null; position?: string }> = ({ src, position = "center" }) =>
-  src ? (
-    <Img src={assetUrl(src)} style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: position }} />
-  ) : null;
 
 // 视频背景：画面铺满，四周加暗角。画面是 AI 画的海报、里面已经有标题时原样显示，
 // 否则（自己放的图、还没出图）整体压暗一点，顶部叠一行标题。
@@ -19,23 +9,15 @@ export const Picture: React.FC<{ src: string | null; position?: string }> = ({ s
 export const Backdrop: React.FC<StoryProps> = ({ timeline }) => {
   const { width, height } = useVideoConfig();
   const unit = Math.min(width, height) / 1080;
-  if (!timeline) {
-    return <AbsoluteFill style={{ background: FALLBACK_BG }} />;
-  }
-  if (timeline.titleInImage && timeline.image) {
-    return (
-      <AbsoluteFill style={{ background: FALLBACK_BG }}>
-        <Picture src={timeline.image} />
+  return (
+    <PosterFrame
+      timeline={timeline}
+      painted={
         <AbsoluteFill
           style={{ background: "radial-gradient(ellipse 90% 75% at 50% 45%, rgba(0,0,0,0) 60%, rgba(0,0,0,0.35) 100%)" }}
         />
-      </AbsoluteFill>
-    );
-  }
-  const avail = width - 160 * unit;
-  return (
-    <AbsoluteFill style={{ background: FALLBACK_BG }}>
-      <Picture src={timeline.image} />
+      }
+    >
       <AbsoluteFill style={{ backgroundColor: "rgba(0,0,0,0.15)" }} />
       <AbsoluteFill
         style={{ background: "radial-gradient(ellipse 85% 70% at 50% 45%, rgba(0,0,0,0) 55%, rgba(0,0,0,0.55) 100%)" }}
@@ -54,34 +36,16 @@ export const Backdrop: React.FC<StoryProps> = ({ timeline }) => {
           textShadow: `0 ${2 * unit}px ${16 * unit}px rgba(0,0,0,0.6)`,
         }}
       >
-        <div
-          style={{
-            fontFamily: SERIF,
-            fontWeight: 700,
-            fontSize: fitText(timeline.title, avail, 54 * unit, 40 * unit),
-            lineHeight: 1.35,
-            letterSpacing: "0.06em",
-            textWrap: "balance",
-          }}
-        >
-          {timeline.title}
-        </div>
-        {timeline.subtitle ? (
-          <div
-            style={{
-              marginTop: 14 * unit,
-              fontFamily: SANS,
-              fontWeight: 700,
-              fontSize: fitText(timeline.subtitle, avail, 30 * unit, 24 * unit),
-              lineHeight: 1.4,
-              opacity: 0.75,
-              textWrap: "balance",
-            }}
-          >
-            {timeline.subtitle}
-          </div>
-        ) : null}
+        <TitleLines
+          title={timeline?.title ?? ""}
+          subtitle={timeline?.subtitle ?? ""}
+          avail={width - 160 * unit}
+          titleSize={{ max: 54 * unit, min: 40 * unit }}
+          titleLineHeight={1.35}
+          subtitleSize={{ max: 30 * unit, min: 24 * unit }}
+          subtitleStyle={{ marginTop: 14 * unit, opacity: 0.75 }}
+        />
       </div>
-    </AbsoluteFill>
+    </PosterFrame>
   );
 };

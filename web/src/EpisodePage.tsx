@@ -1,58 +1,20 @@
-import {
-  ArrowRight,
-  AudioLines,
-  Captions,
-  Check,
-  Clapperboard,
-  Copy,
-  Download,
-  FileText,
-  FolderOpen,
-  ImageDown,
-  ImageOff,
-  ImagePlus,
-  ListOrdered,
-  Music,
-  Palette,
-  Pencil,
-  Play,
-  Plus,
-  RefreshCw,
-  Save,
-  Sparkles,
-  Trash2,
-  Undo2,
-  Zap,
-} from "lucide-react";
-import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
-import type { Chapter } from "../../src/types";
-import type { EpisodeDetail, EpisodeSettings, Ready } from "./api";
-import { errorCode, errorText, formatDuration, formatSize, formatTime, isActive, request } from "./api";
-import {
-  Alert,
-  Badge,
-  Button,
-  buttonClass,
-  Card,
-  CardTitle,
-  Dialog,
-  Disclosure,
-  Field,
-  Hint,
-  Input,
-  Lightbox,
-  Page,
-  PageHeader,
-  Segmented,
-  Spinner,
-  Textarea,
-} from "./components/ui";
-import type { Tone } from "./components/ui";
-import { coverLabel, DEFAULT_OPTIONS, MAX_POSTER_TITLE, PACES } from "./constants";
+import { AudioLines, Check, Clapperboard, ImagePlus, Palette, Play, RefreshCw, Save, Sparkles, Undo2, Zap } from "lucide-react";
+import React, { Suspense, useCallback, useEffect, useState } from "react";
+import type { EpisodeDetail, EpisodeSettings, JobKind, Ready } from "./api";
+import { errorCode, errorText, isActive, request } from "./api";
+import { Alert, Button, Card, CardTitle, Dialog, Hint, Lightbox, Page, PageHeader, Spinner } from "./components/ui";
+import { ChaptersCard } from "./episode/ChaptersCard";
+import { DownloadLinks, RevealButton } from "./episode/Outputs";
+import { PictureCard, pictureFieldsChanged } from "./episode/PictureCard";
+import { ScriptCard } from "./episode/ScriptCard";
+import { SoundCard } from "./episode/SoundCard";
+import { Actions, StepCard } from "./episode/StepCard";
 import { takeFlash, useLeaveGuard, usePageRefresh } from "./hooks";
 import { JobPanel } from "./JobPanel";
 import { cn } from "./lib/cn";
-import { AmbienceFields, SettingsLink, VoicePicker } from "./ui";
+import { formatDuration, formatSize, formatTime } from "./lib/format";
+import { sameJson } from "./lib/json";
+import { SettingsLink } from "./ui";
 
 const Preview = React.lazy(() => import("./Preview").then((m) => ({ default: m.Preview })));
 
@@ -66,40 +28,6 @@ const STEP_INDEX = { script: 1, image: 2, ready: 3, done: 4 };
 // 导出速度：画面静止，ffmpeg 编码约 15 倍速，再加上渲染背景和封面的半分钟
 const exportMinutes = (seconds: number) => Math.max(1, Math.round(seconds / 15 / 60 + 0.5));
 
-const scriptTitles = (name: string) => {
-  const [title, subtitle = ""] = name
-    .replace(/\.md$/i, "")
-    .replace(/^\d+[.\s_-]*/, "")
-    .split("——");
-  return { title: title.trim(), subtitle: subtitle.trim() };
-};
-
-const downloadUrl = (url: string, name: string) => `${url}&download=${encodeURIComponent(name)}`;
-
-const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-
-/** 「下一步」卡片：角标 + 标题 + 说明 + 操作。tone 为 ok 时角标带对勾 */
-const StepCard: React.FC<{ tag: string; tone?: Tone; title: string; children: React.ReactNode }> = ({
-  tag,
-  tone = "accent",
-  title,
-  children,
-}) => (
-  <Card className="flex flex-col gap-3">
-    <div className="flex flex-wrap items-center gap-2.5">
-      <Badge tone={tone} className="px-2.5 py-0.5 text-label [&_svg]:size-3.5">
-        {tone === "ok" ? <Check strokeWidth={3} /> : <ArrowRight strokeWidth={3} />}
-        {tag}
-      </Badge>
-      <h2 className="text-xl">{title}</h2>
-    </div>
-    {children}
-  </Card>
-);
-
-const Actions: React.FC<{ className?: string; children: React.ReactNode }> = ({ className, children }) => (
-  <div className={cn("flex flex-wrap items-center gap-3", className)}>{children}</div>
-);
 
 export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged: () => void }> = ({
   id,
@@ -108,9 +36,8 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
 }) => {
   const [detail, setDetail] = useState<EpisodeDetail | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [draft, setDraft] = useState<EpisodeSettings | null>(null);
-  const [dirty, setDirty] = useState(false);
-  const dirtyRef = useRef(false);
+  // 网页上改了、还没保存的设置；null 是没改过。和保存的一样时也算没改，显示的就是后台的最新设置
+  const [edits, setEdits] = useState<EpisodeSettings | null>(null);
   const [scriptDirty, setScriptDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(() => {
@@ -119,19 +46,10 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
   });
   const [dialog, setDialog] = useState<DialogState | null>(null);
 
-  const markDirty = (value: boolean) => {
-    dirtyRef.current = value;
-    setDirty(value);
-  };
-
   const load = useCallback(async () => {
     try {
-      const d = await request<EpisodeDetail>(`/api/episodes/${id}`);
-      setDetail(d);
+      setDetail(await request<EpisodeDetail>(`/api/episodes/${id}`));
       setLoadError("");
-      if (!dirtyRef.current) {
-        setDraft(d.episode ? structuredClone(d.episode) : null);
-      }
     } catch (e) {
       setLoadError(errorText(e));
     }
@@ -141,6 +59,9 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     load();
   }, [load]);
   const busy = isActive(detail?.job);
+  const saved = detail?.episode ?? null;
+  const dirty = edits !== null && !sameJson(edits, saved);
+  const draft = dirty ? edits : saved;
   // 任务运行时定时刷新，切回这一页时也刷新
   usePageRefresh(load, busy ? 4000 : null);
   useLeaveGuard(dirty || scriptDirty);
@@ -159,13 +80,11 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     );
   }
 
-  const saved = detail.episode;
-  const locked = busy;
   const jobsBlocked = busy || dirty || scriptDirty;
   const step = STEP_INDEX[detail.stage];
   const price = ready?.imagePrice ? `约 ${ready.imagePrice.toFixed(2)} 元` : "";
 
-  const startJob = async (kind: string) => {
+  const startJob = async (kind: JobKind) => {
     setNotice(null);
     setDialog(null);
     try {
@@ -177,7 +96,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     }
   };
 
-  const confirm = (title: string, body: React.ReactNode, action: string, kind: string) =>
+  const confirm = (title: string, body: React.ReactNode, action: string, kind: JobKind) =>
     setDialog({ kind: "confirm", title, body, action, run: () => startJob(kind) });
 
   const reprepare = () =>
@@ -212,8 +131,9 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     );
 
   const update = (fn: (s: EpisodeSettings) => EpisodeSettings) => {
-    setDraft((s) => (s ? fn(s) : s));
-    markDirty(true);
+    if (draft) {
+      setEdits(fn(draft));
+    }
   };
 
   const save = async () => {
@@ -225,8 +145,8 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     setNotice(null);
     try {
       await request(`/api/episodes/${id}/episode`, "PUT", { episode: draft });
-      markDirty(false);
       await load();
+      setEdits(null);
       onChanged();
       setNotice({
         tone: "ok",
@@ -241,10 +161,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
     }
   };
 
-  const discard = () => {
-    markDirty(false);
-    setDraft(saved ? structuredClone(saved) : null);
-  };
+  const discard = () => setEdits(null);
 
   const unsavedHint =
     dirty || scriptDirty ? <p className="font-semibold text-warn-ink">有未保存的修改，先保存再继续。</p> : null;
@@ -451,19 +368,19 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
               <PictureCard
                 detail={detail}
                 draft={draft}
-                locked={locked}
+                locked={busy}
                 jobsBlocked={jobsBlocked}
                 canDraw={Boolean(ready?.image)}
                 onUpdate={update}
                 onDraw={drawImage}
                 onZoom={(url) => setDialog({ kind: "zoom", url, alt: draft.visual || "画面" })}
               />
-              <SoundCard draft={draft} locked={locked} onUpdate={update} />
+              <SoundCard draft={draft} locked={busy} onUpdate={update} />
             </>
           ) : null}
           <ScriptCard
             detail={detail}
-            locked={locked}
+            locked={busy}
             startOpen={!saved}
             onDirty={setScriptDirty}
             onSaved={(d) => {
@@ -524,7 +441,7 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
             <Undo2 />
             放弃修改
           </Button>
-          <Button variant="dark" disabled={saving || locked} onClick={save}>
+          <Button variant="dark" disabled={saving || busy} onClick={save}>
             {saving ? <Spinner /> : <Save />}
             {saving ? "保存中…" : "保存修改"}
           </Button>
@@ -552,453 +469,3 @@ export const EpisodePage: React.FC<{ id: string; ready: Ready | null; onChanged:
   );
 };
 
-type Update = (fn: (s: EpisodeSettings) => EpisodeSettings) => void;
-
-/** 改了这些就要重画才会用上 */
-const pictureFieldsChanged = (a: EpisodeSettings, b: EpisodeSettings | null) =>
-  (["prompt", "imageStyle", "posterTitle", "titleStyle"] as const).some((k) => (a[k] ?? "") !== (b?.[k] ?? ""));
-
-/** 画面（封面海报）：图片 + 标题、画面说明、画面描述、画风 */
-const PictureCard: React.FC<{
-  detail: EpisodeDetail;
-  draft: EpisodeSettings;
-  locked: boolean;
-  jobsBlocked: boolean;
-  canDraw: boolean;
-  onUpdate: Update;
-  onDraw: () => void;
-  onZoom: (url: string) => void;
-}> = ({ detail, draft, locked, jobsBlocked, canDraw, onUpdate, onDraw, onZoom }) => {
-  const changed = detail.hasImage && pictureFieldsChanged(draft, detail.episode);
-  return (
-    <Card className="flex flex-col gap-4">
-      <CardTitle className="mb-0">
-        <ImageDown />
-        画面
-      </CardTitle>
-      <div className="grid gap-4 sm:grid-cols-[150px_minmax(0,1fr)]">
-        <div className="flex flex-col gap-2.5">
-          <button
-            type="button"
-            className="aspect-[9/16] w-full cursor-zoom-in overflow-hidden rounded-base border-2 border-ink bg-[repeating-linear-gradient(135deg,var(--color-paper)_0_10px,var(--color-paper-deep)_10px_20px)] text-xs font-semibold text-muted disabled:cursor-default max-sm:w-32"
-            disabled={!detail.image}
-            onClick={() => detail.image && onZoom(detail.image)}
-          >
-            {detail.image ? (
-              <img src={detail.image} alt={draft.visual || "画面"} className="size-full object-cover" />
-            ) : (
-              <span className="flex flex-col items-center gap-1 px-1">
-                <ImageOff className="size-5" />
-                还没有画面
-              </span>
-            )}
-          </button>
-          <Button
-            size="sm"
-            variant={detail.hasImage ? "default" : "primary"}
-            disabled={jobsBlocked || !canDraw || !(draft.prompt ?? "").trim()}
-            title={jobsBlocked ? "有未保存的修改或任务在运行" : undefined}
-            onClick={onDraw}
-          >
-            {detail.hasImage ? <RefreshCw /> : <ImagePlus />}
-            {detail.hasImage ? "重画" : "出图"}
-          </Button>
-        </div>
-        <div className="flex min-w-0 flex-col gap-3.5">
-          <div className="grid gap-3.5 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-            <Field label="海报标题" hint={`AI 会把它写进画面，最多 ${MAX_POSTER_TITLE} 个字；空着就不写字`}>
-              <Input
-                value={draft.posterTitle ?? ""}
-                disabled={locked}
-                maxLength={MAX_POSTER_TITLE}
-                placeholder="例如：完璧归赵"
-                onChange={(e) => onUpdate((s) => ({ ...s, posterTitle: e.target.value }))}
-              />
-            </Field>
-            <Field label="标题字体" hint="和画风相配，例如书法、宋体、手写体">
-              <Input
-                value={draft.titleStyle ?? ""}
-                disabled={locked}
-                maxLength={40}
-                placeholder="例如：苍劲的金色毛笔书法字"
-                onChange={(e) => onUpdate((s) => ({ ...s, titleStyle: e.target.value }))}
-              />
-            </Field>
-          </div>
-          <Field label="画面说明" hint="只给自己看，不影响出图" hintInline>
-            <Input
-              value={draft.visual ?? ""}
-              disabled={locked}
-              maxLength={30}
-              onChange={(e) => onUpdate((s) => ({ ...s, visual: e.target.value }))}
-            />
-          </Field>
-          <Field label="画面描述" hint="画什么：主体、场景、时代细节、光线氛围。不写画风、比例和标题文字">
-            <Textarea
-              rows={4}
-              value={draft.prompt ?? ""}
-              disabled={locked}
-              placeholder="例如：战国时期赵国的宫殿前，蔺相如手捧和氏璧站在台阶上，远处是巍峨的城墙，夕阳斜照……"
-              onChange={(e) => onUpdate((s) => ({ ...s, prompt: e.target.value }))}
-            />
-          </Field>
-          <Field label="画风" hint="怎么画：媒介、笔触、色调、光线。海报构图和标题的要求出图时会自动加上">
-            <Textarea
-              rows={3}
-              value={draft.imageStyle ?? ""}
-              disabled={locked}
-              onChange={(e) => onUpdate((s) => ({ ...s, imageStyle: e.target.value }))}
-            />
-          </Field>
-          {changed ? (
-            <Hint className="font-semibold text-warn-ink">改了标题、画面描述或画风，保存后点「重画」才会用上。</Hint>
-          ) : detail.hasImage && (draft.posterTitle ?? "").trim() ? (
-            <Hint>标题是 AI 画进图里的，偶尔会写错字，看一眼大图，不对就点「重画」。</Hint>
-          ) : null}
-        </div>
-      </div>
-    </Card>
-  );
-};
-
-/** 配音：音色语速、停顿、氛围声、读音纠正 */
-const SoundCard: React.FC<{ draft: EpisodeSettings; locked: boolean; onUpdate: Update }> = ({
-  draft,
-  locked,
-  onUpdate,
-}) => {
-  const pauses = draft.pauses ?? {};
-  const pace =
-    PACES.find((p) => (["line", "paragraph", "chapter"] as const).every((k) => (pauses[k] ?? -1) === p.pauses[k]))
-      ?.value ?? "custom";
-  const paceOptions = PACES.map((p) => ({ value: p.value, label: p.label }));
-  if (pace === "custom") {
-    paceOptions.push({ value: "custom", label: "自定义" });
-  }
-  return (
-    <Card>
-      <Disclosure title="配音" meta="音色、语速、停顿、氛围声、读音">
-        <div className="flex flex-col gap-4">
-          <VoicePicker
-            voice={draft.voice ?? DEFAULT_OPTIONS.voice}
-            rate={draft.rate ?? DEFAULT_OPTIONS.rate}
-            disabled={locked}
-            onChange={(voice, rate) => onUpdate((s) => ({ ...s, voice, rate }))}
-          />
-          <div className="flex flex-col gap-1.5">
-            <span className="text-label font-extrabold">停顿</span>
-            <Segmented
-              label="停顿"
-              value={pace}
-              disabled={locked}
-              options={paceOptions}
-              onChange={(v) => {
-                const preset = PACES.find((p) => p.value === v);
-                if (preset) {
-                  onUpdate((s) => ({ ...s, pauses: { ...s.pauses, ...preset.pauses } }));
-                }
-              }}
-            />
-            <Hint>句子、段落、章节之间停多久。</Hint>
-          </div>
-          <AmbienceFields
-            ambience={draft.ambience ?? null}
-            disabled={locked}
-            onChange={(ambience) => onUpdate((s) => ({ ...s, ambience }))}
-          />
-          <PronunciationEditor
-            value={draft.pronunciation ?? {}}
-            locked={locked}
-            onChange={(pronunciation) => onUpdate((s) => ({ ...s, pronunciation }))}
-          />
-          <Hint>改了音色、语速或读音，保存后会重新配音（免费，句子多时要一两分钟）；只改停顿和氛围声几秒就好。</Hint>
-        </div>
-      </Disclosure>
-    </Card>
-  );
-};
-
-/** 读音纠正：原文 → 配音时念的字，字幕仍显示原文 */
-const PronunciationEditor: React.FC<{
-  value: Record<string, string>;
-  locked: boolean;
-  onChange: (value: Record<string, string>) => void;
-}> = ({ value, locked, onChange }) => {
-  // 编辑时用数组，允许暂时有空行和重复的原文；保存时只留填完整的
-  const [rows, setRows] = useState(() => Object.entries(value));
-  const external = useRef(value);
-  useEffect(() => {
-    if (!sameJson(external.current, value)) {
-      external.current = value;
-      setRows(Object.entries(value));
-    }
-  }, [value]);
-  const commit = (next: [string, string][]) => {
-    setRows(next);
-    const obj = Object.fromEntries(next.filter(([k, v]) => k.trim() && v.trim()).map(([k, v]) => [k.trim(), v.trim()]));
-    external.current = obj;
-    onChange(obj);
-  };
-  return (
-    <div className="flex flex-col gap-1.5">
-      <span className="text-label font-extrabold">读音纠正</span>
-      {rows.map(([word, say], i) => (
-        <div key={i} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2">
-          <Input
-            aria-label="原文"
-            value={word}
-            placeholder="原文，如 单于"
-            disabled={locked}
-            onChange={(e) => commit(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))}
-          />
-          <Input
-            aria-label="念法"
-            value={say}
-            placeholder="念法，如 蝉于"
-            disabled={locked}
-            onChange={(e) => commit(rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))}
-          />
-          <Button size="sm" disabled={locked} title="删除" onClick={() => commit(rows.filter((_, j) => j !== i))}>
-            <Trash2 />
-          </Button>
-        </div>
-      ))}
-      <div>
-        <Button size="sm" disabled={locked} onClick={() => setRows([...rows, ["", ""]])}>
-          <Plus />
-          添加一条
-        </Button>
-      </div>
-      <Hint>念法用同音字或汉字写出来，例如「221年」念「二百二十一年」。字幕仍显示原文。</Hint>
-    </div>
-  );
-};
-
-/** 章节时间戳：复制到 B 站、YouTube 的简介里，播放进度条上就能按章节跳转 */
-const stamp = (t: number) => {
-  const s = Math.round(t);
-  const mm = String(Math.floor(s / 60) % 60).padStart(2, "0");
-  const ss = String(s % 60).padStart(2, "0");
-  return s >= 3600 ? `${Math.floor(s / 3600)}:${mm}:${ss}` : `${mm}:${ss}`;
-};
-
-const chapterText = (chapters: Chapter[]) => {
-  // 平台要求第一个时间戳是 00:00：开场前面没有章节标题时补一个「开场」
-  const list = chapters[0].start > 5 ? [{ title: "开场", start: 0 }, ...chapters] : [{ ...chapters[0], start: 0 }, ...chapters.slice(1)];
-  return list.map((c) => `${stamp(c.start)} ${c.title}`).join("\n");
-};
-
-const ChaptersCard: React.FC<{ chapters: Chapter[] }> = ({ chapters }) => {
-  const [copied, setCopied] = useState(false);
-  const text = chapterText(chapters);
-  return (
-    <Card className="flex flex-col gap-3 p-4">
-      <CardTitle className="mb-0">
-        <ListOrdered />
-        章节时间戳
-      </CardTitle>
-      <pre className="max-h-60 overflow-y-auto rounded-base border-2 border-ink bg-paper p-2.5 font-mono text-xs leading-relaxed">
-        {text}
-      </pre>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          onClick={() =>
-            navigator.clipboard.writeText(text).then(() => {
-              setCopied(true);
-              window.setTimeout(() => setCopied(false), 1500);
-            })
-          }
-        >
-          {copied ? <Check /> : <Copy />}
-          {copied ? "已复制" : "复制"}
-        </Button>
-        <Hint>贴到视频简介里，B 站、YouTube 的进度条上就能按章节跳转。</Hint>
-      </div>
-    </Card>
-  );
-};
-
-const ScriptCard: React.FC<{
-  detail: EpisodeDetail;
-  locked: boolean;
-  startOpen: boolean;
-  onDirty: (dirty: boolean) => void;
-  onSaved: (detail: EpisodeDetail) => void;
-}> = ({ detail, locked, startOpen, onDirty, onSaved }) => {
-  const original = detail.script ? scriptTitles(detail.script.name) : { title: detail.title, subtitle: detail.subtitle };
-  const originalText = detail.script?.text ?? "";
-  const [editing, setEditing] = useState(startOpen);
-  const [title, setTitle] = useState(original.title);
-  const [subtitle, setSubtitle] = useState(original.subtitle);
-  const [text, setText] = useState(originalText);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const changed = text !== originalText || title !== original.title || subtitle !== original.subtitle;
-  const changedRef = useRef(changed);
-  changedRef.current = changed;
-  // 外部（命令行或轮询）更新文案时，仅在本地没有未保存编辑时同步，避免冲掉正在输入的内容
-  useEffect(() => {
-    if (!changedRef.current) {
-      setTitle(original.title);
-      setSubtitle(original.subtitle);
-      setText(originalText);
-    }
-  }, [original.title, original.subtitle, originalText]);
-  useEffect(() => {
-    onDirty(changed);
-  }, [changed, onDirty]);
-  useEffect(() => () => onDirty(false), [onDirty]);
-
-  const save = async () => {
-    setSaving(true);
-    setError("");
-    try {
-      onSaved(await request<EpisodeDetail>(`/api/episodes/${detail.id}/script`, "PUT", { title, subtitle, text }));
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const form = (
-    <div className="flex flex-col gap-3">
-      <div className="grid gap-4 md:grid-cols-2">
-        <Field label="标题">
-          <Input value={title} maxLength={60} disabled={locked} onChange={(e) => setTitle(e.target.value)} />
-        </Field>
-        <Field label="副标题（可不填）">
-          <Input value={subtitle} maxLength={60} disabled={locked} onChange={(e) => setSubtitle(e.target.value)} />
-        </Field>
-      </div>
-      <Field label="文案">
-        <Textarea
-          className="min-h-86 text-reading"
-          rows={16}
-          value={text}
-          disabled={locked}
-          onChange={(e) => setText(e.target.value)}
-        />
-      </Field>
-      <Actions>
-        <Button variant="primary" disabled={!changed || saving || locked} onClick={save}>
-          {saving ? <Spinner /> : <Save />}
-          {saving ? "保存中…" : "保存文案"}
-        </Button>
-        {changed ? (
-          <Button
-            disabled={saving}
-            onClick={() => {
-              setTitle(original.title);
-              setSubtitle(original.subtitle);
-              setText(originalText);
-            }}
-          >
-            <Undo2 />
-            放弃修改
-          </Button>
-        ) : null}
-        {error ? <span className="text-danger-ink">{error}</span> : null}
-      </Actions>
-    </div>
-  );
-
-  if (startOpen) {
-    return (
-      <Card>
-        <CardTitle>
-          <FileText />
-          文案
-        </CardTitle>
-        {detail.script ? form : <Alert tone="warn">找不到这一集的文案文件（texts/{detail.id}.标题.md）。</Alert>}
-      </Card>
-    );
-  }
-  return (
-    <Card>
-      <Disclosure title="文案" meta={detail.script?.name ?? "没有找到文案文件"}>
-        <div className="flex flex-col gap-3">
-          <Hint>修改文案保存后会自动重新配音，只合成改过的句子。</Hint>
-          {editing ? (
-            form
-          ) : (
-            <>
-              <pre className="max-h-103 overflow-y-auto rounded-base border-2 border-ink bg-paper p-3 font-sans text-sm leading-[1.8] whitespace-pre-wrap">
-                {originalText}
-              </pre>
-              <div>
-                <Button size="sm" disabled={locked || !detail.script} onClick={() => setEditing(true)}>
-                  <Pencil />
-                  修改文案
-                </Button>
-              </div>
-            </>
-          )}
-        </div>
-      </Disclosure>
-    </Card>
-  );
-};
-
-/** 下载视频、纯音频、封面和字幕的文字链接 */
-const DownloadLinks: React.FC<{ detail: EpisodeDetail }> = ({ detail }) => {
-  const { video, audio, covers } = detail;
-  if (!video) {
-    return null;
-  }
-  return (
-    <>
-      <a className={buttonClass({ variant: "link" })} href={downloadUrl(video.url, `${detail.title}.mp4`)}>
-        <Download />
-        视频
-      </a>
-      {audio ? (
-        <a className={buttonClass({ variant: "link" })} href={downloadUrl(audio.url, `${detail.title}.m4a`)}>
-          <Music />
-          纯音频
-        </a>
-      ) : null}
-      {covers.map((c) => {
-        const label = coverLabel(detail.id, c.name);
-        return (
-          <a key={c.name} className={buttonClass({ variant: "link" })} href={downloadUrl(c.url, `${detail.title}-${label}.jpg`)}>
-            <ImageDown />
-            {label}
-          </a>
-        );
-      })}
-      {detail.timeline ? (
-        <a
-          className={buttonClass({ variant: "link" })}
-          href={`/episodes/${detail.id}/captions.srt?download=${encodeURIComponent(`${detail.title}.srt`)}`}
-        >
-          <Captions />
-          字幕文件
-        </a>
-      ) : null}
-    </>
-  );
-};
-
-/** 在资源管理器里打开 out/ 并选中成片；浏览器打不开本地文件夹，所以交给后台去开 */
-const RevealButton: React.FC<{ episode: string; link?: boolean }> = ({ episode, link }) => {
-  const [error, setError] = useState("");
-  const reveal = async () => {
-    setError("");
-    try {
-      await request(`/api/episodes/${episode}/reveal`, "POST");
-    } catch (e) {
-      setError(errorText(e));
-    }
-  };
-  return (
-    <span className="inline-flex flex-col items-start gap-1.5">
-      <Button variant={link ? "link" : "primary"} onClick={reveal}>
-        <FolderOpen />
-        打开所在文件夹
-      </Button>
-      {error ? <span className="text-xs text-danger-ink">{error}</span> : null}
-    </span>
-  );
-};
