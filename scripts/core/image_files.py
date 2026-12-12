@@ -30,7 +30,7 @@ def write_image_meta(episode: str, image: Path, title: str) -> None:
 
 
 def image_title(episode: str, image: str | None) -> str:
-    """画面图片里画着的标题；不是程序画的图（或者后来换过）就当没有，视频和封面上由程序叠标题。"""
+    """画面图片里画着的标题；不是程序画的图（或者后来换过）就当没有，视频播放背景由程序叠标题。"""
     if not image:
         return ""
     meta = read_json(image_meta_path(episode))

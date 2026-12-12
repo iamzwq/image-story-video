@@ -40,7 +40,7 @@ EPISODE_RE = re.compile(r"[A-Za-z0-9-]+")
 CONFIG = json.loads((ROOT / "config" / "defaults.json").read_text(encoding="utf-8"))
 SIZE = (CONFIG["video"]["width"], CONFIG["video"]["height"])
 FPS = CONFIG["video"]["fps"]  # 画面是静止的，帧率只影响字幕淡入是否顺滑
-COVERS = CONFIG["covers"]  # 三张封面，文件名是 <集数>-<id>.jpg，Remotion 里是 ep<集数>-<id>
+COVERS = CONFIG["covers"]  # 9:16 封面，文件名是 <集数>-<id>.jpg，Remotion 里是 ep<集数>-<id>
 REMOTION_CLI = ROOT / "node_modules" / "@remotion" / "cli" / "remotion-cli.js"
 
 

@@ -3,14 +3,13 @@ import { AbsoluteFill, useVideoConfig } from "remotion";
 import { PosterFrame, TitleLines } from "./Poster";
 import type { StoryProps } from "./types";
 
-// 封面。画面是 AI 画的海报（里面已经有标题）时直接用这张图：9:16 原样，3:4 和 1:1 从顶部裁，
-// 海报的主体和标题都在上半部，裁完还在。其他情况：画面铺满，正中一条柔和的深色带，上面是大标题和副标题，
-// 三种比例（见 Root.tsx）标题都在正中，平台裁成别的比例时也完整
+// 9:16 封面（也作为视频第一帧）。无论原图里有没有 AI 画的简化标题，封面始终铺满画面，
+// 正中加一条柔和的深色带并叠上完整标题和副标题，平台裁成别的比例时标题也完整
 export const Cover: React.FC<StoryProps> = ({ timeline }) => {
   const { width, height } = useVideoConfig();
   const unit = Math.min(width, height) / 1080;
   return (
-    <PosterFrame timeline={timeline} paintedPosition="top">
+    <PosterFrame timeline={timeline}>
       <AbsoluteFill style={{ backgroundColor: "rgba(0,0,0,0.12)" }} />
       <div
         style={{

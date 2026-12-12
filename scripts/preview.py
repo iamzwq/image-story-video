@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["edge-tts>=7.2"]
 # ///
-"""预览：打开 Remotion Studio，左侧选 ep001 这样的集数、按空格播放；ep001-backdrop 是视频背景，ep001-cover 等是封面。
+"""预览：打开 Remotion Studio，左侧选 ep001 这样的集数、按空格播放；ep001-backdrop 是视频背景，ep001-cover 是封面。
 
     npm run dev
     npm run dev -- --port=3001        默认端口被占用时换一个

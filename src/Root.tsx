@@ -36,10 +36,10 @@ const withTimeline: CalculateMetadataFunction<StoryProps> = async ({ props, abor
   props: { ...props, timeline: await loadTimeline(props.episode, abortSignal) },
 });
 
-// 封面的 id 和尺寸在 config/defaults.json 的 covers：9:16 是主封面，3:4 给竖版缩略图，1:1 给播客、音频平台
+// 封面的 id 和尺寸在 config/defaults.json 的 covers（9:16 封面）
 const { video, covers: COVERS } = CONFIG;
 
-// 每一集对应一个预览视频（如 ep001）、一张视频背景（ep001-backdrop）和几张封面，列表由 npm run voice 自动写入 src/episodes.json
+// 每一集对应一个预览视频（如 ep001）、一张视频背景（ep001-backdrop）和一张 9:16 封面，列表由 npm run voice 自动写入 src/episodes.json
 export const RemotionRoot: React.FC = () => {
   return (
     <>

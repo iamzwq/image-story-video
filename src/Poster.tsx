@@ -5,35 +5,31 @@ import { SANS, SERIF } from "./fonts";
 import { fitText } from "./text";
 import type { Timeline } from "./types";
 
-// 视频背景（Backdrop.tsx）和封面（Cover.tsx）共用：画面铺底，标题要么已经画在图里，要么由程序叠上去
+// 视频背景（Backdrop.tsx）和封面（Cover.tsx）共用：画面铺底，以及程序叠上去的标题
 
 // 还没有画面时的底色
 const FALLBACK_BG = "radial-gradient(ellipse at 50% 40%, #2b3048 0%, #151827 55%, #07080d 100%)";
 
-const Picture: React.FC<{ src: string | null; position: string }> = ({ src, position }) =>
-  src ? (
-    <Img src={assetUrl(src)} style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: position }} />
-  ) : null;
+const Picture: React.FC<{ src: string | null }> = ({ src }) =>
+  src ? <Img src={assetUrl(src)} style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : null;
 
 /**
- * 画面铺满。图是 AI 画的海报、里面已经有标题（titleInImage）时显示 painted（暗角等修饰），
- * 否则（自己放的图、还没出图）显示 children：压暗和程序叠上去的标题
+ * 画面铺满。传入 painted 且图里已经有标题（titleInImage）时显示 painted（如视频背景只加暗角），
+ * 否则显示 children（压暗和程序叠上去的完整标题；封面不传 painted，总是叠完整标题）
  */
 export const PosterFrame: React.FC<{
   timeline: Timeline | null;
-  /** 标题画在图里时，图片裁剪的对齐位置 */
-  paintedPosition?: string;
   painted?: React.ReactNode;
   children: React.ReactNode;
-}> = ({ timeline, paintedPosition = "center", painted, children }) => {
+}> = ({ timeline, painted, children }) => {
   if (!timeline) {
     return <AbsoluteFill style={{ background: FALLBACK_BG }} />;
   }
-  const titleInImage = Boolean(timeline.titleInImage && timeline.image);
+  const showPainted = Boolean(painted && timeline.titleInImage && timeline.image);
   return (
     <AbsoluteFill style={{ background: FALLBACK_BG }}>
-      <Picture src={timeline.image} position={titleInImage ? paintedPosition : "center"} />
-      {titleInImage ? painted : children}
+      <Picture src={timeline.image} />
+      {showPainted ? painted : children}
     </AbsoluteFill>
   );
 };

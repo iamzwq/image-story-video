@@ -24,9 +24,7 @@
     "y": 0.62
   },
   "covers": [
-    { "id": "cover", "width": 1080, "height": 1920 },
-    { "id": "cover-3x4", "width": 1080, "height": 1440 },
-    { "id": "cover-1x1", "width": 1080, "height": 1080 }
+    { "id": "cover", "width": 1080, "height": 1920 }
   ],
   "poster": {
     "_comment": "imageSize 是出图尺寸：9:16、约 236 万像素，在 Seedream 按 2.61MP 以内计费（0.13 元）的档位里；maxTitle 是画进图里的标题最多几个字",

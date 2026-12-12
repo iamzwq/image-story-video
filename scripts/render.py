@@ -4,11 +4,11 @@
 # ///
 """导出视频、音频和封面。
 
-    npm run render -- 001                            导出 out/001.mp4、out/001.m4a 和三张封面
+    npm run render -- 001                            导出 out/001.mp4、out/001.m4a 和 9:16 封面
     npm run render -- 001 --output out/001-v2.mp4    指定视频保存位置（音频、封面放在同一个文件夹，名字跟着变）
 
-画面是静止的，所以不逐帧渲染：先用 Remotion 渲染一张背景（画面 + 压暗 + 标题，样式在 src/Backdrop.tsx）和三张封面
-（9:16、3:4、1:1，样式在 src/Cover.tsx），再用 ffmpeg 把背景、字幕（captions.ass）和音频（audio.m4a）合成 MP4。
+画面是静止的，所以不逐帧渲染：先用 Remotion 渲染一张背景（画面 + 压暗 + 标题，样式在 src/Backdrop.tsx）和一张 9:16 封面
+（带完整标题，样式在 src/Cover.tsx），再用 ffmpeg 把背景、字幕（captions.ass）和音频（audio.m4a）合成 MP4，第一帧换成封面。
 20 分钟的视频一两分钟就能导出。导出前会先更新配音和时间线（没改动时几秒就好）。
 
 Remotion 只打包视频模板和这一集用到的图片（同一个磁盘上用硬链接，不占空间），用完就删。

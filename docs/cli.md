@@ -14,7 +14,7 @@
 npm run make -- 002
 ```
 
-AI 准备 → 配音 → 出图 → 导出，视频在 `out/002.mp4`，纯音频在 `out/002.m4a`，封面在 `out/002-cover.jpg`（9:16）、`out/002-cover-3x4.jpg`、`out/002-cover-1x1.jpg`。出图 1 张约 0.13 元；20 分钟的视频导出约 2 分钟。中途断了重新运行同一条命令即可，做完的部分不会重做、不会重复花钱。
+AI 准备 → 配音 → 出图 → 导出，视频在 `out/002.mp4`，纯音频在 `out/002.m4a`，封面在 `out/002-cover.jpg`（9:16）。出图 1 张约 0.13 元；20 分钟的视频导出约 2 分钟。中途断了重新运行同一条命令即可，做完的部分不会重做、不会重复花钱。
 
 ## 分步制作
 
@@ -23,8 +23,8 @@ AI 准备 → 配音 → 出图 → 导出，视频在 `out/002.mp4`，纯音频
 | 1. AI 准备 | `npm run ai -- 002` | 纠正读音、设计画面，写进 `episode.json`，接着自动配音 |
 | 2. 检查、修改 | 改了 `episode.json` 或文案就运行 `npm run voice -- 002` | 见「[修改视频内容](#修改视频内容)」 |
 | 3. 出图 | `npm run image -- 002` | 存成 `public/episodes/002/image.jpg` |
-| 4. 预览 | `npm run dev` | 浏览器左侧选 `ep002`，按空格播放；`ep002-backdrop` 是视频背景，`ep002-cover` 等是封面 |
-| 5. 导出 | `npm run render -- 002` | 视频、纯音频和三张封面都在 `out/` |
+| 4. 预览 | `npm run dev` | 浏览器左侧选 `ep002`，按空格播放；`ep002-backdrop` 是视频背景，`ep002-cover` 是封面 |
+| 5. 导出 | `npm run render -- 002` | 视频、纯音频和封面都在 `out/` |
 
 - **没配置大模型**：运行 `npm run voice -- 002`，会按默认设置新建 `episode.json` 并配好音，再自己填写 `prompt`（画面描述）和 `imageStyle`（画风）。
 - **不用生图 API**：运行 `npm run image -- 002 --dry-run` 看完整的提示词，复制到[即梦](https://jimeng.jianying.com/)、[豆包](https://www.doubao.com/)等网页工具，出 9:16 竖图，存成 `public/episodes/002/image.jpg`。
@@ -85,11 +85,11 @@ AI 准备 → 配音 → 出图 → 导出，视频在 `out/002.mp4`，纯音频
 ### npm run render：导出
 
 ```powershell
-npm run render -- 001                              # 导出 out/001.mp4、out/001.m4a 和三张封面
+npm run render -- 001                              # 导出 out/001.mp4、out/001.m4a 和 9:16 封面
 npm run render -- 001 --output D:\成片\001.mp4      # 指定视频保存位置，纯音频和封面放在同一个文件夹
 ```
 
-先更新配音和时间线（没改动时几秒就好），再用 Remotion 渲染一张视频背景（画面 + 压暗 + 标题）和三张封面，最后用 FFmpeg 把背景、字幕和音频合成 MP4（H.264，CRF 23，24 fps），第一帧换成 9:16 封面，平台默认取第一帧当封面时就是它。画面是静止的，不逐帧渲染，编码速度约 15 倍速。
+先更新配音和时间线（没改动时几秒就好），再用 Remotion 渲染一张视频背景（画面 + 压暗 + 标题）和一张带完整标题的 9:16 封面，最后用 FFmpeg 把背景、字幕和音频合成 MP4（H.264，CRF 23，24 fps），第一帧换成 9:16 封面，平台默认取第一帧当封面时就是它。画面是静止的，不逐帧渲染，编码速度约 15 倍速。
 
 Remotion 只打包视频模板和这一集的画面（同一个磁盘上用硬链接，不占空间），用完就删。不要直接运行 `npx remotion`：设置了数据目录时它找不到素材。
 
@@ -98,7 +98,7 @@ Remotion 只打包视频模板和这一集的画面（同一个磁盘上用硬�
 ```powershell
 npm run dev                                   # 预览：左侧选集数，按空格播放；改了文件刷新浏览器即可
 npm run dev -- --port=3001                    # 默认端口被占用时换一个
-npm run cover -- 001                          # 只更新三张封面（改了标题或画面、不想重新导出视频时）
+npm run cover -- 001                          # 只更新 9:16 封面（改了标题或画面、不想重新导出视频时）
 npm run cover -- 001 --output out/新封面       # 指定保存位置和文件名开头
 uvx --from edge-tts edge-tts --list-voices | Select-String zh-CN   # 查看中文音色
 npm run lint                                  # 改过 src/ 或 web/src/ 之后检查代码
@@ -119,7 +119,7 @@ npm run lint                                  # 改过 src/ 或 web/src/ 之后�
 | 氛围声 | `ambience`：默认 `null`（不加）；要加就写 `{"noise": "brown", "level": -18}`，`noise` 是 `brown`（棕噪）或 `pink`（粉噪），`level` 是比人声低多少 LU（-40 到 -6） |
 | 画风 | `imageStyle`，拼在画面描述后面，末尾那段通用要求不要删 |
 | 画面 | `prompt`（画什么）；`visual` 是给自己看的画面说明 |
-| 海报标题 | `posterTitle`（写进图里的字，最多 8 个字）、`titleStyle`（字体样式）；`posterTitle` 空着就不在图里写字，视频和封面上由程序叠标题。生图模型偶尔会写错字，看一眼，不对就重画 |
+| 海报标题 | `posterTitle`（写进图里的字，最多 8 个字）、`titleStyle`（字体样式）；`posterTitle` 空着就不在图里写字，视频播放背景由程序叠标题（封面始终叠完整标题）。生图模型偶尔会写错字，看一眼，不对就重画 |
 | 不希望出现的东西 | `negativePrompt`，只有千问生图的 3.0、2.0 系列会用；其他模型要写进 `imageStyle` |
 
 改了画面描述或画风后重画：`npm run image -- 002 --force`（会重新收费）。

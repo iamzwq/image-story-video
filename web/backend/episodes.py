@@ -135,7 +135,7 @@ COVER_SUFFIXES = tuple(f"-{c['id']}" for c in COVERS)
 
 
 def out_names(ep: str) -> list[str]:
-    """out/ 里属于这一集的文件：视频、纯音频和三张封面。"""
+    """out/ 里属于这一集的文件：视频、纯音频和封面。"""
     return [f"{ep}.mp4", f"{ep}.m4a", *(f"{ep}{s}.jpg" for s in COVER_SUFFIXES)]
 
 

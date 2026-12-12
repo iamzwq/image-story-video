@@ -68,7 +68,7 @@ export const PACES = Object.entries(CONFIG.pauses.presets).map(([value, pauses])
 
 export const MAX_POSTER_TITLE = CONFIG.poster.maxTitle;
 
-const COVER_LABELS: Record<string, string> = { cover: "封面", "cover-3x4": "封面 3:4", "cover-1x1": "封面 1:1" };
+const COVER_LABELS: Record<string, string> = { cover: "封面" };
 
 /** 导出的封面文件（<集数>-<id>.jpg）显示的名字 */
 export const coverLabel = (episode: string, fileName: string) => {

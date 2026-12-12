@@ -15,7 +15,7 @@ export type EpisodeSettings = {
   imageStyle?: string;
   visual?: string;
   prompt?: string;
-  /** 画进海报里的短标题；空着就不在图里写字，视频和封面上由程序叠标题 */
+  /** 画进海报里的短标题；空着就不在图里写字，视频播放背景由程序叠标题 */
   posterTitle?: string;
   /** 海报标题的字体样式，例如「苍劲的金色毛笔书法字」 */
   titleStyle?: string;
@@ -66,7 +66,7 @@ export type EpisodeSummary = {
   duration: number | null;
   video: OutFile | null;
   audio: OutFile | null;
-  /** 导出的封面：9:16、3:4、1:1，有几张算几张 */
+  /** 导出的 9:16 封面 */
   covers: OutFile[];
   job: Job | null;
 };
